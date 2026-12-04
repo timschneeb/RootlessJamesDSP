@@ -27,7 +27,6 @@
 
     <!-- Settings -->
     <string name="key_share_crash_reports" translatable="false">share_crash_reports</string>
-    <string name="key_network_autoeq_api_url" translatable="false">network_autoeq_api_url</string>
     <string name="key_session_exclude_restricted" translatable="false">session_exclude_restricted</string>
     <string name="key_session_detection_method" translatable="false">session_detection_method</string>
     <string name="key_session_continuous_polling_rate" translatable="false">session_continuous_polling_rate</string>
@@ -77,7 +76,6 @@
     <string name="key_misc_permission_restart_setup" translatable="false">misc_permission_restart_setup</string>
 
     <!-- Script editor -->
-    <string name="key_editor_font_size" translatable="false">editor_font_size</string>
 
     <!-- Deprecated -->
     <string name="key_debug_database" translatable="false">debug_database</string>
@@ -86,35 +84,13 @@
     <string name="key_profile_active" translatable="false">profile_active</string> <!-- static -->
 
     <!-- DSP -->
-    <string name="key_compander_enable" translatable="false">compander_enable</string>
-    <string name="key_compander_timeconstant" translatable="false">compander_timeconstant</string>
-    <string name="key_compander_granularity" translatable="false">compander_granularity</string>
-    <string name="key_compander_tftransforms" translatable="false">compander_tftransforms</string>
-    <string name="key_compander_response" translatable="false">compander_response</string>
 
-    <string name="key_bass_enable" translatable="false">bass_enable</string>
-    <string name="key_bass_max_gain" translatable="false">bass_max_gain</string>
 
-    <string name="key_eq_enable" translatable="false">eq_enable</string>
-    <string name="key_eq_bands" translatable="false">eq_bands</string>
-    <string name="key_eq_filter_type" translatable="false">eq_filter_type</string>
-    <string name="key_eq_interpolation" translatable="false">eq_interpolation</string>
 
-    <string name="key_geq_enable" translatable="false">geq_enable</string>
-    <string name="key_geq_nodes" translatable="false">geq_nodes</string>
 
-    <string name="key_peq_enable" translatable="false">peq_enable</string>
-    <string name="key_peq_bands" translatable="false">peq_bands</string>
-    <string name="key_peq_preamp" translatable="false">peq_preamp</string>
 
-    <string name="key_reverb_enable" translatable="false">reverb_enable</string>
-    <string name="key_reverb_preset" translatable="false">reverb_preset</string>
 
-    <string name="key_stereowide_enable" translatable="false">stereowide_enable</string>
-    <string name="key_stereowide_mode" translatable="false">stereowide_mode</string>
 
-    <string name="key_crossfeed_enable" translatable="false">bs2b_crossfeed_enable</string>
-    <string name="key_crossfeed_mode" translatable="false">bs2b_crossfeed_mode</string>
 
     <string name="key_convolver_enable" translatable="false">convolver_enable</string>
     <string name="key_convolver_file" translatable="false">convolver_file</string>
@@ -123,16 +99,8 @@
     <string name="key_convolver_mode" translatable="false">convolver_mode</string>
     <string name="key_convolver_adv_imp" translatable="false">convolver_adv_imp</string>
 
-    <string name="key_tube_enable" translatable="false">tube_enable</string>
-    <string name="key_tube_drive" translatable="false">tube_drive</string>
 
-    <string name="key_ddc_enable" translatable="false">ddc_enable</string>
-    <string name="key_ddc_file" translatable="false">ddc_file</string>
 
-    <string name="key_liveprog_enable" translatable="false">liveprog_enable</string>
-    <string name="key_liveprog_file" translatable="false">liveprog_file</string>
-    <string name="key_liveprog_params" translatable="false">liveprog_params</string> <!-- static -->
-    <string name="key_liveprog_edit" translatable="false">liveprog_edit</string> <!-- static -->
 
     <string name="key_limiter_threshold" translatable="false">limiter_threshold</string>
     <string name="key_limiter_release" translatable="false">limiter_release</string>

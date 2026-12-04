@@ -27,15 +27,12 @@ import androidx.core.view.isVisible
 import androidx.preference.DialogPreference.TargetFragment
 import androidx.preference.ListPreferenceDialogFragmentCompat
 import androidx.preference.Preference
-import com.google.android.material.chip.Chip
 import kotlinx.coroutines.*
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
-import me.timschneeberger.rootlessjamesdsp.activity.LiveprogEditorActivity
 import me.timschneeberger.rootlessjamesdsp.databinding.DialogFilelibraryBinding
 import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
-import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
@@ -44,7 +41,6 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.to
 import me.timschneeberger.rootlessjamesdsp.utils.storage.StorageUtils
 import timber.log.Timber
 import java.io.File
-import java.util.Locale
 import kotlin.math.roundToInt
 
 
@@ -58,11 +54,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
     private lateinit var dialog: AlertDialog
     private lateinit var importLauncher: ActivityResultLauncher<Intent>
     private lateinit var binding: DialogFilelibraryBinding
-
-    private val eelParser = EelParser()
-    private val scriptScannerScope = CoroutineScope(Dispatchers.IO)
-    private var currentTag: String? = null
-    private var currentTagScripts: List<String>? = null
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         dialog = super.onCreateDialog(savedInstanceState) as AlertDialog
@@ -118,9 +109,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
 
             val popupMenu = PopupMenu(requireContext(), view)
             popupMenu.menuInflater.inflate(R.menu.menu_filelibrary_context, popupMenu.menu)
-            popupMenu.menu.findItem(R.id.duplicate_selection).isVisible =
-                fileLibPreference.isLiveprog() || fileLibPreference.isPreset()
-            popupMenu.menu.findItem(R.id.edit_selection).isVisible = fileLibPreference.isLiveprog()
+            popupMenu.menu.findItem(R.id.duplicate_selection).isVisible = fileLibPreference.isPreset()
             popupMenu.menu.findItem(R.id.overwrite_selection).isVisible = fileLibPreference.isPreset()
             popupMenu.menu.findItem(R.id.resample_selection).isVisible = fileLibPreference.isIrs()
 
@@ -171,14 +160,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
                                 requireContext().toast(getString(R.string.filelibrary_preset_save_failed))
                         }
                         refresh()
-                    }
-                    R.id.edit_selection -> {
-                        if(fileLibPreference.isLiveprog()) {
-                            val intent = Intent(requireContext(), LiveprogEditorActivity::class.java)
-                            intent.putExtra(LiveprogEditorActivity.EXTRA_TARGET_FILE, selectedFile.absolutePath)
-                            startActivity(intent)
-                        }
-                        dismiss()
                     }
                     R.id.rename_selection -> {
                         showFileNamePrompt(
@@ -288,8 +269,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
     }
 
     override fun onDialogClosed(positiveResult: Boolean) {
-        scriptScannerScope.cancel()
-
         if (positiveResult && !clickedEntryValue.isNullOrEmpty()) {
             val value = clickedEntryValue.toString()
 
@@ -330,7 +309,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
         fileLibPreference.refresh()
         dialog.listView.adapter = createAdapter()
 
-        onTagClicked(currentTag, currentTagScripts)
         refreshSelection()
     }
 
@@ -348,75 +326,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
         }
     }
 
-    private fun onTagClicked(tag: String?, scripts: List<String>?) {
-        currentTag = tag
-        currentTagScripts = scripts
-        Timber.e(tag)
-        Timber.e(scripts?.joinToString(";"))
-
-        (dialog.listView.adapter as Filterable).filter.filter(scripts?.joinToString(";"))
-    }
-
-    private fun scanScriptMetadata() {
-        if(!fileLibPreference.isLiveprog())
-            return
-
-        scriptScannerScope.launch {
-            binding.tags.removeAllViews()
-
-            val untaggedScripts = mutableListOf<String>()
-            val foundTags = mutableMapOf<String /* tag */, MutableList<String> /* scripts */>()
-
-            fileLibPreference.entryValues.forEach { path ->
-                context?.let {
-                    eelParser.load(
-                        FileLibraryPreference.createFullPathCompat(it, path.toString()),
-                        skipProperties = true
-                    )
-                } ?: return@forEach
-
-                if(eelParser.tags.isEmpty())
-                    eelParser.fileName?.let(untaggedScripts::add)
-                eelParser.tags.forEach { tag ->
-                    val prettyfied = tag.lowercase()
-                        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-                        .run { if(length <= 3) uppercase() else this }
-
-
-                    eelParser.fileName?.let {
-                        if (foundTags.containsKey(prettyfied))
-                            foundTags[prettyfied]?.add(it)
-                        else
-                            foundTags[prettyfied] = mutableListOf(it)
-                    }
-                }
-            }
-
-            if(untaggedScripts.isNotEmpty())
-                foundTags["Untagged"] = ((foundTags["Untagged"] ?: listOf()) + untaggedScripts).toMutableList()
-
-            withContext(Dispatchers.Main) {
-                val sorted = foundTags.entries
-                    .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }
-                        .thenBy { it.key })
-
-                for((tag, scripts) in sorted) {
-                    binding.tags.addView(Chip(dialog.context, null,
-                        com.google.android.material.R.style.Widget_Material3_Chip_Assist_Elevated)
-                        .apply {
-                            text = tag
-                            isCheckable = true
-                            setOnClickListener { if(isChecked) onTagClicked(tag, scripts) }
-                        })
-                }
-                binding.tags.setOnCheckedStateChangeListener { _, checkedIds ->
-                    if(checkedIds.isEmpty())
-                        onTagClicked(null, null)
-                }
-            }
-        }
-    }
-
     @SuppressLint("PrivateResource")
     private fun createAdapter(): ListAdapter {
         return ListItemAdapter(
@@ -426,8 +335,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             android.R.id.text1,
             fileLibPreference.entries.zip(fileLibPreference.entryValues){
                     a, b -> Entry(a, b)
-            }.toTypedArray(),
-            fileLibPreference.isLiveprog()
+            }.toTypedArray()
         ) {
             refreshSelection()
         }
@@ -436,10 +344,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
     override fun onPrepareDialogBuilder(builder: AlertDialog.Builder) {
         super.onPrepareDialogBuilder(builder)
         binding = DialogFilelibraryBinding.inflate(layoutInflater)
-        binding.tags.isSingleSelection = true
-        binding.tags.layoutTransition = LayoutTransition().apply {
-            enableTransitionType(LayoutTransition.CHANGING)
-        }
         binding.root.layoutTransition = LayoutTransition().apply {
             enableTransitionType(LayoutTransition.CHANGING)
         }
@@ -475,8 +379,6 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             this.onClick(dialog, DialogInterface.BUTTON_POSITIVE)
             dialog.dismiss()
         }
-
-        scanScriptMetadata()
     }
 
     private fun import() {
@@ -499,7 +401,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
 
     private inner class ListItemAdapter(
         context: Context, resource: Int, textViewResourceId: Int, val allItems: Array<Entry>,
-        val allowFilter: Boolean = false, val onFiltered: () -> Unit
+        val onFiltered: () -> Unit
     ) : ArrayAdapter<Entry>(context, resource, textViewResourceId, allItems), Filterable {
         private var items: Array<Entry> = allItems
 
@@ -520,16 +422,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
                 }
 
                 override fun performFiltering(charSequence: CharSequence?): FilterResults {
-                    if(!allowFilter)
-                        return FilterResults().apply { values = allItems }
-
-                    val query = charSequence?.toString()?.split(";")
-                    return FilterResults().apply {
-                        values = if (query.isNullOrEmpty())
-                            allItems
-                        else
-                            allItems.filter { query.contains(it.name) }.toTypedArray()
-                    }
+                    return FilterResults().apply { values = allItems }
                 }
             }
         }

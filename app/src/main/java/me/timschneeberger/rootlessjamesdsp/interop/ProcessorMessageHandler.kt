@@ -24,37 +24,6 @@ class ProcessorMessageHandler : JamesDspWrapper.JamesDspCallbacks, KoinComponent
         context.sendLocalBroadcast(intent)
     }
 
-    override fun onLiveprogOutput(message: String) {
-        broadcastProcessorMessage(ProcessorMessage.Type.LiveprogOutput, mapOf(
-            ProcessorMessage.Param.LiveprogStdout to message
-        ))
-    }
-
-    override fun onLiveprogExec(id: String) {
-        broadcastProcessorMessage(ProcessorMessage.Type.LiveprogExec, mapOf(
-            ProcessorMessage.Param.LiveprogFileId to id
-        ))
-        Timber.v("onLiveprogExec: $id")
-    }
-
-    override fun onLiveprogResult(
-        resultCode: Int,
-        id: String,
-        errorMessage: String?
-    ) {
-        broadcastProcessorMessage(ProcessorMessage.Type.LiveprogResult, mapOf(
-            ProcessorMessage.Param.LiveprogResultCode to resultCode,
-            ProcessorMessage.Param.LiveprogFileId to id,
-            ProcessorMessage.Param.LiveprogErrorMessage to (errorMessage ?: "")
-        ))
-        Timber.v("onLiveprogResult: $resultCode; message: $errorMessage")
-    }
-
-    override fun onVdcParseError() {
-        broadcastProcessorMessage(ProcessorMessage.Type.VdcParseError)
-        Timber.v("onVdcParseError")
-    }
-
     override fun onConvolverParseError(errorCode: ProcessorMessage.ConvolverErrorCode) {
         broadcastProcessorMessage(ProcessorMessage.Type.ConvolverParseError, mapOf(
             ProcessorMessage.Param.ConvolverErrorCode to errorCode.value
