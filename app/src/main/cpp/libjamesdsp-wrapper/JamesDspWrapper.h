@@ -1,9 +1,8 @@
-#ifndef DSPHOST_H
-#define DSPHOST_H
-
 #include <jni.h>
 
-#include "FgsBassProcessor.h"
+#include <future>
+
+#include "fgsbass/FgsBassProcessor.h"
 
 typedef struct
 {
