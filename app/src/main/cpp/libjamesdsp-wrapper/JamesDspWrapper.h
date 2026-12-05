@@ -1,3 +1,6 @@
+#ifndef JAMES_DSP_WRAPPER_H
+#define JAMES_DSP_WRAPPER_H
+
 #include <jni.h>
 
 #include <future>
@@ -13,4 +16,4 @@ typedef struct
     fgsbass::Processor* fgsbass;
 } JamesDspWrapper;
 
-#endif // DSPHOST_H
+#endif // JAMES_DSP_WRAPPER_H
