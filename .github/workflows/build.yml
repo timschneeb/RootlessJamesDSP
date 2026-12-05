@@ -6,6 +6,7 @@ on:
       - feat/convolver-base
       - feat/convolver-con-submodulos-integrados
       - feat/fgsbass-us5930373-fig3
+      - fix/fgsbass-wrapper-include
   workflow_dispatch:
 
 concurrency:
@@ -39,7 +40,7 @@ jobs:
         id: build
         run: |
           set -o pipefail
-          ./gradlew assembleRootlessFullDebug 2>&1 | tee gradle-build.log
+          ./gradlew --no-daemon --stacktrace assembleRootlessFullDebug 2>&1 | tee gradle-build.log
 
       - name: Publish compiler diagnostics
         if: failure()
