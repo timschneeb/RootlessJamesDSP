@@ -1,41 +1,38 @@
 project(jamesdsp-wrapper LANGUAGES CXX)
 
-file(GLOB_RECURSE SOURCE_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/*.cpp ${CMAKE_CURRENT_LIST_DIR}/*.h)
+file(GLOB_RECURSE SOURCE_FILES CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_LIST_DIR}/*.cpp ${CMAKE_CURRENT_LIST_DIR}/*.h)
 
-add_library( # Sets the name of the library.
+add_library(
         jamesdsp-wrapper
-
-        # Sets the library as a shared library.
         SHARED
-
-        # Provides a relative path to your source file(s).
         ${SOURCE_FILES}
-        )
+)
 
-
-find_library( # Sets the name of the path variable.
+find_library(
         log-lib
+        log
+)
 
-        # Specifies the name of the NDK library that
-        # you want CMake to locate.
-        log)
-
-# FGSBass (psychoacoustic bass extension) is a C++17 module of this wrapper:
-# std::atomic parameters and inline constexpr tables are part of its contract.
+# FGSBass is part of this wrapper and uses C++17 (atomics and constexpr data).
 target_compile_features(jamesdsp-wrapper PRIVATE cxx_std_17)
 
-target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fgsbass)
-target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp/)
-target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjdspimptoolbox/main)
-target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libcrashlytics-connector)
+# JamesDspWrapper.h includes "fgsbass/FgsBassProcessor.h".
+# Since this CMake file is included() by the top-level CMakeLists.txt,
+# use CMAKE_CURRENT_LIST_DIR (this file's directory), not
+# CMAKE_CURRENT_SOURCE_DIR (the top-level cpp directory).
+target_include_directories(jamesdsp-wrapper PUBLIC
+        ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/fgsbass
+        ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp
+        ${CMAKE_CURRENT_SOURCE_DIR}/libjdspimptoolbox/main
+        ${CMAKE_CURRENT_SOURCE_DIR}/libcrashlytics-connector
+)
 
-# Link libjamesdsp with the wrapper library
-target_link_libraries( # Specifies the target library.
+target_link_libraries(
         jamesdsp-wrapper
         jdspimprestoolbox
         crashlytics-connector
         jamesdsp
-
-        # Links the target library to the log library
-        # included in the NDK.
-        ${log-lib})
+        ${log-lib}
+)
