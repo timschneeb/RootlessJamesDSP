@@ -16,6 +16,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.re
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.toShort
 import timber.log.Timber
 import java.util.UUID
 
