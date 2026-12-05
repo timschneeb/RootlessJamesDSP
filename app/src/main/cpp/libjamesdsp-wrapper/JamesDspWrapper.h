@@ -3,7 +3,7 @@
 
 #include <jni.h>
 
-#include "fgsbass/FgsBassProcessor.h"
+#include "FgsBassProcessor.h"
 
 typedef struct
 {

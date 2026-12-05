@@ -8,7 +8,6 @@
 #include <jni.h>
 
 #include "JamesDspWrapper.h"
-#include "fgsbass/FgsBassProcessor.h"
 
 extern "C" {
 #include <jdsp_header.h>
