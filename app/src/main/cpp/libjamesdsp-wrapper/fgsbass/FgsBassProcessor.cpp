@@ -127,10 +127,15 @@ void Processor::updateDspState(float sampleRate, int channels, unsigned int revi
 
     for (int channel = 0; channel < kMaxChannels; ++channel) {
         ChannelState& state = channels_[channel];
-        // LR2 crossover: Q = 0.5 in both branches, so LP + HP is an allpass and
-        // the recombination stays magnitude flat.
-        state.splitLow.setLowPass(sampleRate, parameters_.crossoverHz, 0.5f);
-        state.splitHigh.setHighPass(sampleRate, parameters_.crossoverHz, 0.5f);
+        // Linkwitz-Riley 4th-order crossover: cascade two 2nd-order
+        // Butterworth sections (Q = 1/sqrt(2)) in each branch. At Fc each
+        // branch is -6 dB; the low/high branches have matching phase and sum
+        // to a flat magnitude response when recombined at unity gain.
+        constexpr float kButterworthQ = 0.70710678118f;
+        state.splitLow.setLowPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
+        state.splitLow2.setLowPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
+        state.splitHigh.setHighPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
+        state.splitHigh2.setHighPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
         state.harmonics.prepare(sampleRate, parameters_.crossoverHz);
         state.harmonics.setShaper(shaper);
         state.lfDetector.prepare(sampleRate, kLfAttackMs, kLfReleaseMs);
@@ -237,8 +242,8 @@ void Processor::process(float* interleaved, int frames, int channels)
                 const int index = (offset + i) * channels + channel;
                 const float input = dsp::sanitize(interleaved[index], 8.0f);
 
-                const float lowBand = state.splitLow.process(input);
-                const float highBand = state.splitHigh.process(input);
+                const float lowBand = state.splitLow2.process(state.splitLow.process(input));
+                const float highBand = state.splitHigh2.process(state.splitHigh.process(input));
 
                 lf[i] = lowBand;
                 hf[i] = highBand;
