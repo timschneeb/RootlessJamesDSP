@@ -433,7 +433,8 @@ class MaterialSeekbarPreference : Preference {
 
             if(valueLabelOverride == null)
             {
-                mSeekBarValueTextView!!.text = "%.${mPrecision}f${mUnit}".format(Locale.ROOT, value)
+                val formattedValue = "%.${mPrecision}f".format(Locale.ROOT, value)
+                mSeekBarValueTextView!!.text = formattedValue + mUnit
             }
             else
             {
