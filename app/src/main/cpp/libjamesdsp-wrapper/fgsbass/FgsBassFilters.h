@@ -12,10 +12,10 @@
  *   3. State corruption           - any non finite sample resets the filter
  *                                   instead of poisoning it forever.
  *
- * The splitter is a Linkwitz-Riley 2nd order crossover (two 1st order
- * Butterworth sections, Q = 0.5). LP + HP of an LR2 crossover sum to an
- * allpass, i.e. the magnitude is flat and the original low frequency content
- * can be recombined without a notch or a bump at the crossover frequency.
+ * The processor builds a Linkwitz-Riley 4th-order crossover by cascading two
+ * 2nd-order Butterworth sections (Q = 1/sqrt(2)) in each branch. The LP and HP
+ * branches have -6 dB magnitude at Fc and matching phase, so their unity-gain
+ * sum is flat. A single 2nd-order Butterworth LP/HP pair is not this topology.
  */
 
 #ifndef FGSBASS_FILTERS_H
