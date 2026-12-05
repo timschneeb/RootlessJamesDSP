@@ -35,7 +35,40 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build debug APK
-        run: ./gradlew assembleRootlessFullDebug
+        id: build
+        run: |
+          set -o pipefail
+          ./gradlew assembleRootlessFullDebug 2>&1 | tee gradle-build.log
+
+      - name: Publish compiler diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          try:
+              log = open("gradle-build.log", encoding="utf-8", errors="replace").read()
+          except FileNotFoundError:
+              raise SystemExit(0)
+
+          root = os.getcwd() + os.sep
+
+          def esc(text):
+              return text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+
+          pattern = re.compile(r"^e: file://(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+) (?P<msg>.*)$", re.M)
+          found = 0
+          for m in pattern.finditer(log):
+              rel = m.group("file").replace(root, "")
+              print(f"::error file={rel},line={m.group('line')},col={m.group('col')}::{esc(m.group('msg'))}")
+              found += 1
+
+          if found == 0:
+              m = re.search(r"\* What went wrong:(?P<body>.*?)(\n\* Try:|\nBUILD FAILED)", log, re.S)
+              body = (m.group("body").strip() if m else "Build failed without compiler diagnostics")
+              print(f"::error::You must fix the issue: {esc(body[:1500])}")
+          PY
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
