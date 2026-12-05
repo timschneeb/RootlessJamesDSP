@@ -5,6 +5,7 @@ on:
     branches:
       - feat/convolver-base
       - feat/convolver-con-submodulos-integrados
+      - feat/fgsbass-us5930373-fig3
   workflow_dispatch:
 
 concurrency:

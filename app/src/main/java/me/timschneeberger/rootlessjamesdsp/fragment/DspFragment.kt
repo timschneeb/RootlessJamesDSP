@@ -77,6 +77,10 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
                     R.xml.dsp_output_control_preferences
                 ))
             .replace(
+                R.id.card_fgsbass, PreferenceGroupFragment.newInstance(Constants.PREF_FGSBASS,
+                    R.xml.dsp_fgsbass_preferences
+                ))
+            .replace(
                 R.id.card_convolver, PreferenceGroupFragment.newInstance(Constants.PREF_CONVOLVER,
                     R.xml.dsp_convolver_preferences
                 ))

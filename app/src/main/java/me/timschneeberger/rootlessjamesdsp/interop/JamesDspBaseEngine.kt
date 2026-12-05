@@ -19,6 +19,14 @@ import java.io.File
 
 abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : AutoCloseable {
     abstract var enabled: Boolean
+
+    /**
+     * Whether this engine runs the in-process DSP pipeline, including FGSBass.
+     * The remote engine drives an external system audio effect that has no
+     * FGSBass stage, so the preference namespace is skipped there.
+     */
+    open val supportsFgsBass: Boolean get() = true
+
     open var sampleRate: Float = 0.0f
         set(value) {
             field = value
@@ -60,6 +68,22 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val limiterThreshold = cache.get(R.string.key_limiter_threshold, -0.1f)
             val limiterRelease = cache.get(R.string.key_limiter_release, 60f)
 
+            cache.select(Constants.PREF_FGSBASS)
+            var fgsBassEnabled = false
+            var fgsBassMode = Constants.DEFAULT_FGSBASS_MODE.toInt()
+            var fgsBassCrossoverHz = Constants.DEFAULT_FGSBASS_CROSSOVER_HZ
+            var fgsBassLfMixPercent = Constants.DEFAULT_FGSBASS_LF_MIX_PERCENT
+            var fgsBassHarmonicsGainDb = Constants.DEFAULT_FGSBASS_HARMONICS_GAIN_DB
+            var fgsBassLoudnessPercent = Constants.DEFAULT_FGSBASS_LOUDNESS_PERCENT
+            if (supportsFgsBass) {
+                fgsBassEnabled = cache.get(R.string.key_fgsbass_enable, false)
+                fgsBassMode = cache.get(R.string.key_fgsbass_mode, Constants.DEFAULT_FGSBASS_MODE).toInt()
+                fgsBassCrossoverHz = cache.get(R.string.key_fgsbass_crossover, Constants.DEFAULT_FGSBASS_CROSSOVER_HZ)
+                fgsBassLfMixPercent = cache.get(R.string.key_fgsbass_lf_mix, Constants.DEFAULT_FGSBASS_LF_MIX_PERCENT)
+                fgsBassHarmonicsGainDb = cache.get(R.string.key_fgsbass_harmonics_gain, Constants.DEFAULT_FGSBASS_HARMONICS_GAIN_DB)
+                fgsBassLoudnessPercent = cache.get(R.string.key_fgsbass_loudness, Constants.DEFAULT_FGSBASS_LOUDNESS_PERCENT)
+            }
+
             cache.select(Constants.PREF_CONVOLVER)
             val convolverEnabled = cache.get(R.string.key_convolver_enable, false)
             val convolverFile = cache.get(R.string.key_convolver_file, "")
@@ -73,6 +97,14 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
                 val result = when (it) {
                     Constants.PREF_OUTPUT -> setOutputControl(limiterThreshold, limiterRelease, outputPostGain)
+                    Constants.PREF_FGSBASS -> setFgsBass(
+                        fgsBassEnabled,
+                        fgsBassMode,
+                        fgsBassCrossoverHz,
+                        fgsBassLfMixPercent / 100f,
+                        fgsBassHarmonicsGainDb,
+                        fgsBassLoudnessPercent / 100f,
+                    )
                     Constants.PREF_CONVOLVER -> {
                         val mappedFile = ConvolverSampleRateFiles.resolve(
                             convolverSampleRateFiles,
@@ -164,6 +196,22 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     // Effect config
     abstract fun setOutputControl(threshold: Float, release: Float, postGain: Float): Boolean
+
+    /**
+     * Applies the FGSBass configuration to the native processor.
+     *
+     * @param mode 0 = 3A, 1 = 3B, 2 = 3C (US 5,930,373, Figure 3)
+     * @param lfMix 0..1 amount of the original low band kept in the output
+     * @param loudnessSensitivity 0..1 strength of the equal-loudness correction
+     */
+    protected abstract fun setFgsBass(
+        enable: Boolean,
+        mode: Int,
+        crossoverHz: Float,
+        lfMix: Float,
+        harmonicsGainDb: Float,
+        loudnessSensitivity: Float,
+    ): Boolean
 
     protected abstract fun setConvolverInternal(
         enable: Boolean,

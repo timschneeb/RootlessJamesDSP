@@ -10,9 +10,17 @@ object Constants {
     // DSP-relevant preference namespaces
     const val PREF_CONVOLVER = "dsp_convolver"
     const val PREF_OUTPUT = "dsp_output_control"
+    const val PREF_FGSBASS = "dsp_fgsbass"
 
     // Default string values
     const val DEFAULT_CONVOLVER_ADVIMP = "-80;-100;0;0;0;0"
+
+    // FGSBass defaults (keep in sync with res/xml/dsp_fgsbass_preferences.xml)
+    const val DEFAULT_FGSBASS_MODE = "0"
+    const val DEFAULT_FGSBASS_CROSSOVER_HZ = 90f
+    const val DEFAULT_FGSBASS_LF_MIX_PERCENT = 35f
+    const val DEFAULT_FGSBASS_HARMONICS_GAIN_DB = 6f
+    const val DEFAULT_FGSBASS_LOUDNESS_PERCENT = 50f
 
     // Intent actions
     const val ACTION_PREFERENCES_UPDATED = BuildConfig.APPLICATION_ID + ".action.preferences.UPDATED"

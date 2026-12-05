@@ -76,4 +76,17 @@
         <item>1</item>
         <item>2</item>
     </string-array>
+
+    <!-- FGSBass variants, order must match fgsbass::Mode in FgsBassConfig.h -->
+    <string-array name="fgsbass_mode" translatable="false">
+        <item>@string/fgsbass_mode_3a</item>
+        <item>@string/fgsbass_mode_3b</item>
+        <item>@string/fgsbass_mode_3c</item>
+    </string-array>
+
+    <string-array name="fgsbass_mode_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
 </resources>

@@ -30,6 +30,25 @@ object JamesDspWrapper {
     external fun setPostGain(self: JamesDspHandle, postGain: Float): Boolean
     external fun setConvolver(self: JamesDspHandle, enable: Boolean, impulseResponse: FloatArray, irChannels: Int, irFrames: Int): Boolean
 
+    /**
+     * Configures FGSBass (US 5,930,373, Figure 3), the psychoacoustic bass extension.
+     *
+     * @param mode 0 = 3A (full-wave residual), 1 = 3B (fundamental matching), 2 = 3C (residue expansion)
+     * @param crossoverHz low/high split frequency in Hz
+     * @param lfMix 0..1, amount of the original low band kept in the output
+     * @param harmonicsGainDb nominal residual level in dB
+     * @param loudnessSensitivity 0..1, strength of the equal-loudness correction
+     */
+    external fun setFgsBass(
+        self: JamesDspHandle,
+        enable: Boolean,
+        mode: Int,
+        crossoverHz: Float,
+        lfMix: Float,
+        harmonicsGainDb: Float,
+        loudnessSensitivity: Float,
+    ): Boolean
+
     // Callbacks
     interface JamesDspCallbacks
     {

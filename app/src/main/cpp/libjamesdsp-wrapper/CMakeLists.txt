@@ -20,6 +20,11 @@ find_library( # Sets the name of the path variable.
         # you want CMake to locate.
         log)
 
+# FGSBass (psychoacoustic bass extension) is a C++17 module of this wrapper:
+# std::atomic parameters and inline constexpr tables are part of its contract.
+target_compile_features(jamesdsp-wrapper PRIVATE cxx_std_17)
+
+target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fgsbass)
 target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp/)
 target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjdspimptoolbox/main)
 target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libcrashlytics-connector)

@@ -3,10 +3,12 @@
 #define TAG "JamesDspWrapper_JNI"
 #include <Log.h>
 
+#include <cmath>
 #include <string>
 #include <jni.h>
 
 #include "JamesDspWrapper.h"
+#include "fgsbass/FgsBassProcessor.h"
 
 extern "C" {
 #include <jdsp_header.h>
@@ -49,6 +51,98 @@ inline JamesDspWrapper* castWrapper(jlong raw){
 #define DECLARE_WRAPPER_B DECLARE_WRAPPER(false)
 #define DECLARE_DSP_B DECLARE_DSP(false)
 
+namespace {
+
+/* The whole wrapper pipeline works on interleaved stereo frames. */
+constexpr int kInterleavedChannels = 2;
+/* Frames converted per iteration when bridging integer PCM to the float DSP. */
+constexpr int kFgsBassChunkFrames = 256;
+
+/** Number of usable samples of a JNI array, honouring an optional length hint. */
+jsize resolveSampleCount(JNIEnv* env, jarray array, jint size)
+{
+    const jsize arrayLength = env->GetArrayLength(array);
+    if (size >= 0 && size < arrayLength)
+        return size;
+    return arrayLength;
+}
+
+/** Clamps an offset into the valid range of the array. */
+jsize resolveOffset(jint offset, jsize length)
+{
+    if (offset < 0)
+        return 0;
+    if (offset > length)
+        return length;
+    return offset;
+}
+
+/** Runs FGSBass on int16 PCM, chunk by chunk, without allocating on the audio thread. */
+void applyFgsBassShort(fgsbass::Processor* processor, jshort* samples, int frames)
+{
+    if (processor == nullptr || !processor->isEnabled() || samples == nullptr || frames <= 0)
+        return;
+
+    float chunk[kFgsBassChunkFrames * kInterleavedChannels];
+    int remaining = frames;
+
+    while (remaining > 0) {
+        const int count = remaining < kFgsBassChunkFrames ? remaining : kFgsBassChunkFrames;
+        const int sampleCount = count * kInterleavedChannels;
+
+        for (int i = 0; i < sampleCount; ++i)
+            chunk[i] = static_cast<float>(samples[i]) * (1.0f / 32768.0f);
+
+        processor->process(chunk, count, kInterleavedChannels);
+
+        for (int i = 0; i < sampleCount; ++i) {
+            float value = chunk[i];
+            if (value > 1.0f)
+                value = 1.0f;
+            else if (value < -1.0f)
+                value = -1.0f;
+            samples[i] = static_cast<jshort>(std::lrintf(value * 32767.0f));
+        }
+
+        samples += sampleCount;
+        remaining -= count;
+    }
+}
+
+/** Runs FGSBass on int32 PCM. */
+void applyFgsBassInt(fgsbass::Processor* processor, jint* samples, int frames)
+{
+    if (processor == nullptr || !processor->isEnabled() || samples == nullptr || frames <= 0)
+        return;
+
+    float chunk[kFgsBassChunkFrames * kInterleavedChannels];
+    int remaining = frames;
+
+    while (remaining > 0) {
+        const int count = remaining < kFgsBassChunkFrames ? remaining : kFgsBassChunkFrames;
+        const int sampleCount = count * kInterleavedChannels;
+
+        for (int i = 0; i < sampleCount; ++i)
+            chunk[i] = static_cast<float>(static_cast<double>(samples[i]) / 2147483648.0);
+
+        processor->process(chunk, count, kInterleavedChannels);
+
+        for (int i = 0; i < sampleCount; ++i) {
+            float value = chunk[i];
+            if (value > 1.0f)
+                value = 1.0f;
+            else if (value < -1.0f)
+                value = -1.0f;
+            samples[i] = static_cast<jint>(std::lrintf(static_cast<double>(value) * 2147483647.0));
+        }
+
+        samples += sampleCount;
+        remaining -= count;
+    }
+}
+
+} // namespace
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *env, jobject obj, jobject callback)
 {
@@ -81,6 +175,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
 
     self->dsp = _dsp;
 
+    // FGSBass starts bypassed; the engine pushes the preference state after init.
+    self->fgsbass = new fgsbass::Processor();
+    self->fgsbass->setSampleRate(48000.0f);
+    self->fgsbass->configure(false, 0, 90.0f, 0.35f, 6.0f, 0.5f);
+
     LOGD("JamesDspWrapper::ctor: memory allocated at %lx", (long)self);
     return (long)self;
 }
@@ -95,6 +194,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
     JamesDSPFree(dsp);
     free(dsp);
     wrapper->dsp = nullptr;
+
+    delete wrapper->fgsbass;
+    wrapper->fgsbass = nullptr;
 
     JamesDSPGlobalMemoryDeallocation();
 
@@ -124,8 +226,20 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_runBenchmark(JN
     env->ReleaseDoubleArrayElements(jc1, c1, 0);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_loadBenchmark(JNIEnv *env, jobject obj, jdoubleArray jc0, jdoubleArray jc1)
+extern "C" JNIEXPORT jboolean JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setFgsBass(JNIEnv *env, jobject obj, jlong self,
+                                                                          jboolean enable, jint mode,
+                                                                          jfloat crossoverHz, jfloat lfMix,
+                                                                          jfloat harmonicsGainDb, jfloat loudnessSensitivity)
+{
+    DECLARE_WRAPPER_B
+    RETURN_IF_NULL(wrapper->fgsbass, false)
+
+    wrapper->fgsbass->configure(enable, mode, crossoverHz, lfMix, harmonicsGainDb, loudnessSensitivity);
+    return true;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_loadBenchmark(JNIEnv *env, jobject obj, jdoubleArray jc0, jdoubleArray jc1)
 {
     LOGD("JamesDspWrapper::loadBenchmark: loading data");
 
@@ -148,6 +262,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setSamplingRate
 {
     DECLARE_DSP_V
     JamesDSPSetSampleRate(dsp, sample_rate, force_refresh);
+
+    // FGSBass must follow the engine sample rate or its crossovers drift.
+    if (wrapper->fgsbass != nullptr)
+        wrapper->fgsbass->setSampleRate(sample_rate);
 }
 
 
@@ -164,17 +282,19 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
 {
     DECLARE_DSP_V
 
-    jsize inputLength;
-    if(size < 0)
-        inputLength = env->GetArrayLength(inputObj);
-    else
-        inputLength = size;
-    if(offset < 0)
-        offset = 0;
+    const jsize inputLength = resolveSampleCount(env, inputObj, size);
+    const jsize startOffset = resolveOffset(offset, inputLength);
+    const int frames = static_cast<int>((inputLength - startOffset) / kInterleavedChannels);
+    if(frames <= 0)
+        return;
 
     auto input = env->GetShortArrayElements(inputObj, nullptr);
     auto output = env->GetShortArrayElements(outputObj, nullptr);
-    dsp->processInt16Multiplexd(dsp, input + offset, output, inputLength / 2);
+
+    // FGSBass first: the residual must pass through the limiter that follows.
+    applyFgsBassShort(wrapper->fgsbass, input + startOffset, frames);
+
+    dsp->processInt16Multiplexd(dsp, input + startOffset, output, frames);
     env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseShortArrayElements(outputObj, output, 0);
 }
@@ -185,17 +305,18 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt32(JN
 {
     DECLARE_DSP_V
 
-    jsize inputLength;
-    if(size < 0)
-        inputLength = env->GetArrayLength(inputObj);
-    else
-        inputLength = size;
-    if(offset < 0)
-        offset = 0;
+    const jsize inputLength = resolveSampleCount(env, inputObj, size);
+    const jsize startOffset = resolveOffset(offset, inputLength);
+    const int frames = static_cast<int>((inputLength - startOffset) / kInterleavedChannels);
+    if(frames <= 0)
+        return;
 
     auto input = env->GetIntArrayElements(inputObj, nullptr);
     auto output = env->GetIntArrayElements(outputObj, nullptr);
-    dsp->processInt32Multiplexd(dsp, input + offset, output, inputLength / 2);
+
+    applyFgsBassInt(wrapper->fgsbass, input + startOffset, frames);
+
+    dsp->processInt32Multiplexd(dsp, input + startOffset, output, frames);
     env->ReleaseIntArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseIntArrayElements(outputObj, output, 0);
 }
@@ -244,18 +365,21 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
 {
     DECLARE_DSP_V
 
-    jsize inputLength;
-    if(size < 0)
-        inputLength = env->GetArrayLength(inputObj);
-    else
-        inputLength = size;
-    if(offset < 0)
-        offset = 0;
+    const jsize inputLength = resolveSampleCount(env, inputObj, size);
+    const jsize startOffset = resolveOffset(offset, inputLength);
+    const int frames = static_cast<int>((inputLength - startOffset) / kInterleavedChannels);
+    if(frames <= 0)
+        return;
 
     auto input = env->GetFloatArrayElements(inputObj, nullptr);
     auto output = env->GetFloatArrayElements(outputObj, nullptr);
 
-    dsp->processFloatMultiplexd(dsp, input + offset, output, inputLength / 2);
+    // In place on the JNI staging copy: the Java array is left untouched
+    // (released with JNI_ABORT below).
+    if (wrapper->fgsbass != nullptr)
+        wrapper->fgsbass->process(input + startOffset, frames, kInterleavedChannels);
+
+    dsp->processFloatMultiplexd(dsp, input + startOffset, output, frames);
 
     env->ReleaseFloatArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputObj, output, 0);

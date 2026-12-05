@@ -29,6 +29,12 @@ class JamesDspRemoteEngine(
 
     private var convolverSampleRate = 0
 
+    /**
+     * FGSBass lives in this app's native wrapper, not in the system audio effect
+     * used by the remote engine, so the namespace is not applied here.
+     */
+    override val supportsFgsBass: Boolean get() = false
+
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -145,6 +151,18 @@ class JamesDspRemoteEngine(
         }
 
         return effect.setParameter(1205, enable.toShort()) == AudioEffect.SUCCESS
+    }
+
+    protected override fun setFgsBass(
+        enable: Boolean,
+        mode: Int,
+        crossoverHz: Float,
+        lfMix: Float,
+        harmonicsGainDb: Float,
+        loudnessSensitivity: Float,
+    ): Boolean {
+        Timber.w("FGSBass is not available in the remote (system effect) engine")
+        return false
     }
 
     fun reloadConvolverIfSampleRateChanged() {

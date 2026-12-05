@@ -100,4 +100,25 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     ): Boolean {
         return JamesDspWrapper.setConvolver(handle, enable, impulseResponse, irChannels, irFrames)
     }
+
+    protected override fun setFgsBass(
+        enable: Boolean,
+        mode: Int,
+        crossoverHz: Float,
+        lfMix: Float,
+        harmonicsGainDb: Float,
+        loudnessSensitivity: Float,
+    ): Boolean {
+        if (handle == 0L)
+            return false
+        return JamesDspWrapper.setFgsBass(
+            handle,
+            enable,
+            mode,
+            crossoverHz,
+            lfMix,
+            harmonicsGainDb,
+            loudnessSensitivity,
+        )
+    }
 }

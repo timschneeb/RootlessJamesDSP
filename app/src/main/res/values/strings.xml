@@ -200,6 +200,22 @@
     <string name="convolver_convolution_mode_shrink">Shrink</string>
     <string name="convolver_convolution_mode_minimum_phase_shrink">Minimum phase transform and shrink</string>
 
+    <!-- FGSBass: psychoacoustic bass extension (US 5,930,373, Figure 3) -->
+    <string name="fgsbass_enable">FGSBass</string>
+    <string name="fgsbass_description">Bass extension through residual harmonics and equal-loudness analysis</string>
+    <string name="fgsbass_mode">Variant</string>
+    <string name="fgsbass_mode_3a">3A - Full-wave residual</string>
+    <string name="fgsbass_mode_3b">3B - Fundamental matching</string>
+    <string name="fgsbass_mode_3c">3C - Residue expansion</string>
+    <string name="fgsbass_crossover">Low/high split frequency</string>
+    <string name="fgsbass_crossover_summary">Everything below this frequency is used to synthesise the residual harmonics</string>
+    <string name="fgsbass_lf_mix">Original bass mix</string>
+    <string name="fgsbass_lf_mix_summary">How much of the original low band is kept. Lower it if the driver distorts</string>
+    <string name="fgsbass_harmonics_gain">Harmonic level</string>
+    <string name="fgsbass_harmonics_gain_summary">Nominal level of the generated residual harmonics</string>
+    <string name="fgsbass_loudness">Loudness compensation</string>
+    <string name="fgsbass_loudness_summary">How strongly the equal-loudness model adapts the harmonics to the program level</string>
+
     <string name="ddc_enable">ViPER-DDC</string>
     <string name="ddc_file">DDC file</string>
 
