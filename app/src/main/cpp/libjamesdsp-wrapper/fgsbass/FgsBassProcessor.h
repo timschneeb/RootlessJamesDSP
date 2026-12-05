@@ -79,8 +79,13 @@ public:
 
 private:
     struct ChannelState {
+        // Two cascaded Butterworth biquads per branch form a 4th-order
+        // Linkwitz-Riley crossover. Both branches are -6 dB at Fc and
+        // phase-aligned when recombined.
         dsp::Biquad splitLow;
+        dsp::Biquad splitLow2;
         dsp::Biquad splitHigh;
+        dsp::Biquad splitHigh2;
         dsp::HarmonicGenerator harmonics;
         dsp::LevelDetector lfDetector;
         dsp::LevelDetector residualDetector;
