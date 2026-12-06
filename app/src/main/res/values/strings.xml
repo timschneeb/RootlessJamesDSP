@@ -210,7 +210,7 @@
     <string name="fgsbass_decay">Decay</string>
     <string name="fgsbass_decay_summary">Feedback gain of the non-linear loop. Higher values sustain the harmonics longer</string>
     <string name="fgsbass_dynamics">Dynamics</string>
-    <string name="fgsbass_dynamics_summary">Residual ratio RR'. Controls how strongly the harmonics follow the program level</string>
+    <string name="fgsbass_dynamics_summary">Residual ratio RR′. Controls how strongly the harmonics follow the program level</string>
 
     <string name="ddc_enable">ViPER-DDC</string>
     <string name="ddc_file">DDC file</string>
