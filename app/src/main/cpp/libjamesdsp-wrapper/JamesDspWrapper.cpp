@@ -182,6 +182,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
         LOGE("JamesDspWrapper::ctor: JamesDSPGetMutexStatus returned false. "
                     "Cannot run safely in multi-threaded environment.");
         JamesDSPFree(_dsp);
+        free(_dsp);
         JamesDSPGlobalMemoryDeallocation();
         env->DeleteGlobalRef(self->callbackInterface);
         delete self;
