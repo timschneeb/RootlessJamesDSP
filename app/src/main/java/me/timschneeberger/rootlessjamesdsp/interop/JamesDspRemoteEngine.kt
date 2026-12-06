@@ -155,11 +155,10 @@ class JamesDspRemoteEngine(
 
     protected override fun setFgsBass(
         enable: Boolean,
-        mode: Int,
-        crossoverHz: Float,
-        lfMix: Float,
+        frequencyHz: Float,
         harmonicsGainDb: Float,
-        loudnessSensitivity: Float,
+        decay: Float,
+        dynamics: Float,
     ): Boolean {
         Timber.w("FGSBass is not available in the remote (system effect) engine")
         return false

@@ -100,11 +100,10 @@
     <string name="key_convolver_adv_imp" translatable="false">convolver_adv_imp</string>
 
     <string name="key_fgsbass_enable" translatable="false">fgsbass_enable</string>
-    <string name="key_fgsbass_mode" translatable="false">fgsbass_mode</string>
-    <string name="key_fgsbass_crossover" translatable="false">fgsbass_crossover</string>
-    <string name="key_fgsbass_lf_mix" translatable="false">fgsbass_lf_mix</string>
+    <string name="key_fgsbass_frequency" translatable="false">fgsbass_frequency</string>
     <string name="key_fgsbass_harmonics_gain" translatable="false">fgsbass_harmonics_gain</string>
-    <string name="key_fgsbass_loudness" translatable="false">fgsbass_loudness</string>
+    <string name="key_fgsbass_decay" translatable="false">fgsbass_decay</string>
+    <string name="key_fgsbass_dynamics" translatable="false">fgsbass_dynamics</string>
 
 
 

@@ -103,22 +103,20 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
 
     protected override fun setFgsBass(
         enable: Boolean,
-        mode: Int,
-        crossoverHz: Float,
-        lfMix: Float,
+        frequencyHz: Float,
         harmonicsGainDb: Float,
-        loudnessSensitivity: Float,
+        decay: Float,
+        dynamics: Float,
     ): Boolean {
         if (handle == 0L)
             return false
         return JamesDspWrapper.setFgsBass(
             handle,
             enable,
-            mode,
-            crossoverHz,
-            lfMix,
+            frequencyHz,
             harmonicsGainDb,
-            loudnessSensitivity,
+            decay,
+            dynamics,
         )
     }
 }

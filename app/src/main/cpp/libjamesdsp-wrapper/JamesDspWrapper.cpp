@@ -177,7 +177,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
     // FGSBass starts bypassed; the engine pushes the preference state after init.
     self->fgsbass = new fgsbass::Processor();
     self->fgsbass->setSampleRate(48000.0f);
-    self->fgsbass->configure(false, 0, 90.0f, 0.35f, 6.0f, 0.5f);
+    self->fgsbass->configure(false, fgsbass::kDefaultFrequencyHz, fgsbass::kDefaultHarmonicsGainDb,
+                             fgsbass::kDefaultDecay, fgsbass::kDefaultDynamics, true);
 
     LOGD("JamesDspWrapper::ctor: memory allocated at %lx", (long)self);
     return (long)self;
@@ -227,14 +228,14 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_runBenchmark(JN
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setFgsBass(JNIEnv *env, jobject obj, jlong self,
-                                                                          jboolean enable, jint mode,
-                                                                          jfloat crossoverHz, jfloat lfMix,
-                                                                          jfloat harmonicsGainDb, jfloat loudnessSensitivity)
+                                                                          jboolean enable, jfloat frequencyHz,
+                                                                          jfloat harmonicsGainDb, jfloat decay,
+                                                                          jfloat dynamics)
 {
     DECLARE_WRAPPER_B
     RETURN_IF_NULL(wrapper->fgsbass, false)
 
-    wrapper->fgsbass->configure(enable, mode, crossoverHz, lfMix, harmonicsGainDb, loudnessSensitivity);
+    wrapper->fgsbass->configure(enable, frequencyHz, harmonicsGainDb, decay, dynamics, true);
     return true;
 }
 
