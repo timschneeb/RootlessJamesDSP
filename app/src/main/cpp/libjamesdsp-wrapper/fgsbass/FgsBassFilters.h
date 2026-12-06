@@ -1,80 +1,76 @@
 /*
  * FGSBass - real time safe filter primitives.
  *
- * Every primitive in this header is allocation free, branch predictable and
- * hardened against the three classic real time DSP failure modes:
+ * Every primitive here is allocation free, branch predictable and hardened
+ * against the three classic real time DSP failure modes:
  *
  *   1. NaN / Inf propagation      - detected through the IEEE-754 bit pattern
- *                                   (survives -ffast-math / -ffinite-math-only,
- *                                   which the project enables globally).
+ *                                   (survives -ffast-math, which this project
+ *                                   enables globally).
  *   2. Denormal numbers           - flushed explicitly, because FTZ is not
- *                                   guaranteed on all ABIs.
- *   3. State corruption           - any non finite sample resets the filter
- *                                   instead of poisoning it forever.
+ *                                   guaranteed on every ABI.
+ *   3. State corruption           - any non finite sample resets the section
+ *                                   that produced it instead of poisoning it.
  *
- * The processor builds a Linkwitz-Riley 4th-order crossover by cascading two
- * 2nd-order Butterworth sections (Q = 1/sqrt(2)) in each branch. The LP and HP
- * branches have -6 dB magnitude at Fc and matching phase, so their unity-gain
- * sum is flat. A single 2nd-order Butterworth LP/HP pair is not this topology.
+ * Structural filters (crossover, mid high pass, harmonic low pass) are TPT
+ * state variable filters: they keep the very low corner frequencies of this
+ * module well conditioned at every supported sample rate. The Linkwitz-Riley
+ * 4th-order split is two cascaded Butterworth sections per branch, the only
+ * topology whose low and high outputs sum flat.
+ *
+ * The residual high pass at f3 is an 8th-order Butterworth high pass placed so
+ * that f3 lands 40 dB down the stopband (cutoff = f3 * 10^(-1/4)). It replaces
+ * the elliptic prototype of the specification on purpose: it meets the same
+ * -40 dB requirement at f3, has no passband ripple and avoids the Jacobi
+ * elliptic function machinery, see docs/fgsbass.md.
  */
 
 #ifndef FGSBASS_FILTERS_H
 #define FGSBASS_FILTERS_H
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 namespace fgsbass {
 namespace dsp {
 
+constexpr double kPi = 3.14159265358979323846;
 /** Anything below this magnitude is treated as denormal noise. */
-constexpr float kDenormalFloor = 1.0e-25f;
+constexpr double kDenormalFloor = 1.0e-30;
+/** Q of a single 2nd-order Butterworth section (1/sqrt(2)). */
+constexpr double kButterworthQ = 0.70710678118654752;
 
-/** Returns true when the value is neither NaN nor +/-Inf, using only the bit pattern. */
+/** Returns true when the value is neither NaN nor +/-Inf, using the bit pattern. */
+inline bool isFinite(double value)
+{
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return ((bits >> 52) & 0x7ffu) != 0x7ffu;
+}
+
 inline bool isFinite(float value)
 {
-    unsigned int bits = 0;
+    std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return (bits & 0x7f800000u) != 0x7f800000u;
 }
 
 /** Flushes denormals so recursive filters cannot fall into slow subnormal maths. */
-inline float flushDenormal(float value)
+inline double flushDenormal(double value)
 {
-    return (value < kDenormalFloor && value > -kDenormalFloor) ? 0.0f : value;
+    return (value < kDenormalFloor && value > -kDenormalFloor) ? 0.0 : value;
 }
 
-/** Clamps, flushes denormals and replaces non finite values with silence. */
-inline float sanitize(float value, float limit)
+inline double clampDouble(double value, double minimum, double maximum)
 {
     if (!isFinite(value))
-        return 0.0f;
-    if (value > limit)
-        return limit;
-    if (value < -limit)
-        return -limit;
-    return flushDenormal(value);
-}
-
-/** Converts decibels to a linear amplitude, saturating at the silence floor. */
-inline float dbToLinear(float db)
-{
-    if (!isFinite(db))
-        return 0.0f;
-    if (db <= -120.0f)
-        return 0.0f;
-    if (db >= 24.0f)
-        db = 24.0f;
-    return std::pow(10.0f, db * 0.05f);
-}
-
-/** Converts a linear amplitude to decibels, with a defined silence floor. */
-inline float linearToDb(float linear)
-{
-    const float magnitude = std::fabs(linear);
-    if (!isFinite(magnitude) || magnitude < 1.0e-12f)
-        return -120.0f;
-    return 20.0f * std::log10(magnitude);
+        return minimum;
+    if (value < minimum)
+        return minimum;
+    if (value > maximum)
+        return maximum;
+    return value;
 }
 
 inline float clampFloat(float value, float minimum, float maximum)
@@ -88,60 +84,236 @@ inline float clampFloat(float value, float minimum, float maximum)
     return value;
 }
 
+/** Clamps, flushes denormals and replaces non finite values with silence. */
+inline double sanitize(double value, double limit)
+{
+    if (!isFinite(value))
+        return 0.0;
+    if (value > limit)
+        return limit;
+    if (value < -limit)
+        return -limit;
+    return flushDenormal(value);
+}
+
+inline float sanitizeFloat(float value, float limit)
+{
+    if (!isFinite(value))
+        return 0.0f;
+    if (value > limit)
+        return limit;
+    if (value < -limit)
+        return -limit;
+    return static_cast<float>(flushDenormal(static_cast<double>(value)));
+}
+
+inline double dbToLinear(double db)
+{
+    if (!isFinite(db) || db <= -120.0)
+        return 0.0;
+    return std::pow(10.0, clampDouble(db, -120.0, 24.0) * 0.05);
+}
+
+/** One pole smoother with a time constant in milliseconds. */
+struct OnePole {
+    double value = 0.0;
+    double coefficient = 1.0;
+
+    void prepare(double sampleRate, double timeMs)
+    {
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+        const double seconds = clampDouble(timeMs, 0.05, 5000.0) * 0.001;
+        coefficient = clampDouble(1.0 - std::exp(-1.0 / (seconds * sampleRate)), 1.0e-6, 1.0);
+    }
+
+    void snap(double target) { value = target; }
+    double current() const { return value; }
+
+    double next(double target)
+    {
+        value += coefficient * (target - value);
+        value = flushDenormal(value);
+        return value;
+    }
+};
+
 /**
- * Two pole biquad in transposed direct form II.
+ * Topology preserving state variable filter (Zavalishin).
  *
- * Transposed DF-II is used instead of DF-I because it keeps the internal state
- * at the same order of magnitude as the signal, which matters for the very low
- * corner frequencies used by FGSBass (40 Hz at 48 kHz gives poles close to the
- * unit circle).
+ * One state update serves both outputs, so a Linkwitz-Riley branch shares its
+ * coefficients and stays stable when the cutoff moves at block rate.
  */
-struct Biquad {
-    float b0 = 1.0f;
-    float b1 = 0.0f;
-    float b2 = 0.0f;
-    float a1 = 0.0f;
-    float a2 = 0.0f;
-    float z1 = 0.0f;
-    float z2 = 0.0f;
+struct Svf {
+    double g = 0.0;
+    double k = 1.0;
+    double a1 = 1.0;
+    double a2 = 0.0;
+    double a3 = 0.0;
+    double ic1 = 0.0;
+    double ic2 = 0.0;
+
+    void design(double sampleRate, double frequencyHz, double q)
+    {
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+        const double frequency = clampDouble(frequencyHz, 5.0, sampleRate * 0.45);
+        const double quality = clampDouble(q, 0.1, 10.0);
+
+        g = std::tan(kPi * frequency / sampleRate);
+        k = 1.0 / quality;
+        a1 = 1.0 / (1.0 + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+
+        if (!isFinite(g) || !isFinite(a1) || !isFinite(a2) || !isFinite(a3)) {
+            g = 0.0;
+            k = 1.0;
+            a1 = 1.0;
+            a2 = 0.0;
+            a3 = 0.0;
+        }
+    }
 
     void reset()
     {
-        z1 = 0.0f;
-        z2 = 0.0f;
+        ic1 = 0.0;
+        ic2 = 0.0;
     }
 
-    /** Second order low pass (RBJ audio EQ cookbook), Q in the usual 0.5..1.5 range. */
-    void setLowPass(float sampleRate, float frequency, float q)
+    double processLow(double input)
     {
-        configure(sampleRate, frequency, q, true);
+        double low = 0.0;
+        double high = 0.0;
+        tick(input, low, high);
+        return low;
     }
 
-    /** Second order high pass (RBJ audio EQ cookbook). */
-    void setHighPass(float sampleRate, float frequency, float q)
+    double processHigh(double input)
     {
-        configure(sampleRate, frequency, q, false);
+        double low = 0.0;
+        double high = 0.0;
+        tick(input, low, high);
+        return high;
     }
 
-    /** Copies the coefficients of another section, keeping this section's state. */
-    void copyCoefficientsFrom(const Biquad& other)
+private:
+    void tick(double input, double& low, double& high)
     {
-        b0 = other.b0;
-        b1 = other.b1;
-        b2 = other.b2;
-        a1 = other.a1;
-        a2 = other.a2;
+        const double v3 = input - ic2;
+        const double v1 = a1 * ic1 + a2 * v3;
+        const double v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0 * v1 - ic1;
+        ic2 = 2.0 * v2 - ic2;
+
+        low = v2;
+        high = input - k * v1 - v2;
+
+        if (!isFinite(low) || !isFinite(high) || !isFinite(ic1) || !isFinite(ic2)) {
+            reset();
+            low = 0.0;
+            high = 0.0;
+            return;
+        }
+
+        ic1 = flushDenormal(ic1);
+        ic2 = flushDenormal(ic2);
+    }
+};
+
+/**
+ * Linkwitz-Riley 4th order crossover: two cascaded 2nd-order Butterworth
+ * sections (Q = 1/sqrt(2)) per branch. Low and high outputs are -6 dB at the
+ * crossover and phase aligned, so their sum is magnitude flat.
+ */
+struct Lr4Split {
+    Svf lowFirst;
+    Svf lowSecond;
+    Svf highFirst;
+    Svf highSecond;
+
+    void design(double sampleRate, double frequencyHz)
+    {
+        lowFirst.design(sampleRate, frequencyHz, kButterworthQ);
+        lowSecond.design(sampleRate, frequencyHz, kButterworthQ);
+        highFirst.design(sampleRate, frequencyHz, kButterworthQ);
+        highSecond.design(sampleRate, frequencyHz, kButterworthQ);
     }
 
-    float process(float input)
+    void reset()
     {
-        const float output = b0 * input + z1;
+        lowFirst.reset();
+        lowSecond.reset();
+        highFirst.reset();
+        highSecond.reset();
+    }
+
+    void process(double input, double& low, double& high)
+    {
+        low = lowSecond.processLow(lowFirst.processLow(input));
+        high = highSecond.processHigh(highFirst.processHigh(input));
+    }
+};
+
+/** First order high pass used as the 5 Hz DC blocker in front of the split. */
+struct DcBlocker {
+    double pole = 0.999;
+    double previousInput = 0.0;
+    double previousOutput = 0.0;
+
+    void design(double sampleRate, double cornerHz = 5.0)
+    {
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+        pole = clampDouble(std::exp(-2.0 * kPi * cornerHz / sampleRate), 0.9, 0.99999);
+        reset();
+    }
+
+    void reset()
+    {
+        previousInput = 0.0;
+        previousOutput = 0.0;
+    }
+
+    double process(double input)
+    {
+        const double output = input - previousInput + pole * previousOutput;
+        previousInput = input;
+        previousOutput = flushDenormal(output);
+
+        if (!isFinite(output) || !isFinite(previousOutput)) {
+            reset();
+            return 0.0;
+        }
+        return output;
+    }
+};
+
+/** Transposed direct form II biquad with double precision state. */
+struct Biquad {
+    double b0 = 1.0;
+    double b1 = 0.0;
+    double b2 = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
+    double z1 = 0.0;
+    double z2 = 0.0;
+
+    void reset()
+    {
+        z1 = 0.0;
+        z2 = 0.0;
+    }
+
+    double process(double input)
+    {
+        const double output = b0 * input + z1;
         z1 = b1 * input - a1 * output + z2;
         z2 = b2 * input - a2 * output;
 
         if (!isFinite(output) || !isFinite(z1) || !isFinite(z2)) {
             reset();
-            return 0.0f;
+            return 0.0;
         }
 
         z1 = flushDenormal(z1);
@@ -149,160 +321,198 @@ struct Biquad {
         return output;
     }
 
-private:
-    void configure(float sampleRate, float frequency, float q, bool lowPass)
+    /** 2nd-order high pass (RBJ audio EQ cookbook). */
+    void designHighPass(double sampleRate, double frequencyHz, double q)
     {
-        if (!isFinite(sampleRate) || sampleRate < 1000.0f)
-            sampleRate = 48000.0f;
-        if (!isFinite(frequency))
-            frequency = kMinCrossoverHz;
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+        const double frequency = clampDouble(frequencyHz, 1.0, sampleRate * 0.45);
+        const double quality = clampDouble(q, 0.1, 20.0);
 
-        // Keep the corner frequency well below Nyquist: a biquad whose pole
-        // approaches the unit circle loses precision quickly.
-        const float maximum = sampleRate * 0.45f;
-        if (frequency < 5.0f)
-            frequency = 5.0f;
-        if (frequency > maximum)
-            frequency = maximum;
-        if (!isFinite(q) || q < 0.1f)
-            q = 0.1f;
-        if (q > 10.0f)
-            q = 10.0f;
+        const double omega = 2.0 * kPi * frequency / sampleRate;
+        const double alpha = std::sin(omega) / (2.0 * quality);
+        const double cosOmega = std::cos(omega);
+        const double a0 = 1.0 + alpha;
 
-        const float omega = 6.28318530718f * frequency / sampleRate;
-        const float sinOmega = std::sin(omega);
-        const float cosOmega = std::cos(omega);
-        const float alpha = sinOmega / (2.0f * q);
-
-        const float a0 = 1.0f + alpha;
-        if (!isFinite(a0) || std::fabs(a0) < 1.0e-9f) {
-            // Degenerate design: fall back to a transparent section.
-            b0 = 1.0f;
-            b1 = b2 = a1 = a2 = 0.0f;
+        if (!isFinite(a0) || std::fabs(a0) < 1.0e-12) {
+            b0 = 1.0;
+            b1 = b2 = a1 = a2 = 0.0;
             reset();
             return;
         }
 
-        const float b0Raw = lowPass ? (1.0f - cosOmega) * 0.5f : (1.0f + cosOmega) * 0.5f;
-        const float b1Raw = lowPass ? (1.0f - cosOmega) : -(1.0f + cosOmega);
-        const float b2Raw = b0Raw;
-
-        b0 = b0Raw / a0;
-        b1 = b1Raw / a0;
-        b2 = b2Raw / a0;
-        a1 = (-2.0f * cosOmega) / a0;
-        a2 = (1.0f - alpha) / a0;
+        b0 = (1.0 + cosOmega) * 0.5 / a0;
+        b1 = -(1.0 + cosOmega) / a0;
+        b2 = b0;
+        a1 = -2.0 * cosOmega / a0;
+        a2 = (1.0 - alpha) / a0;
     }
 };
 
 /**
- * First order DC blocker.
+ * Residual high pass of the NLD loop.
  *
- * Rectifying a signal produces a large DC component. Removing it is mandatory:
- * DC is inaudible but burns headroom and would be amplified by the harmonics
- * gain, which could damage a speaker through pure cone offset.
+ * 8th-order Butterworth high pass whose -3 dB cutoff sits at
+ * f3 * 10^(As / (20 N)) = f3 * 10^(1/4), which puts the requested edge exactly
+ * 40 dB down the monotone stopband while keeping 2 f3 within 0.6 dB.
  */
-struct DcBlocker {
-    float pole = 0.999f;
-    float previousInput = 0.0f;
-    float previousOutput = 0.0f;
-
-    void prepare(float sampleRate, float cornerHz = 5.0f)
-    {
-        if (!isFinite(sampleRate) || sampleRate < 1000.0f)
-            sampleRate = 48000.0f;
-        pole = std::exp(-6.28318530718f * cornerHz / sampleRate);
-        if (!isFinite(pole) || pole < 0.9f || pole > 0.99999f)
-            pole = 0.999f;
-        reset();
-    }
-
-    void reset()
-    {
-        previousInput = 0.0f;
-        previousOutput = 0.0f;
-    }
-
-    float process(float input)
-    {
-        const float output = input - previousInput + pole * previousOutput;
-        previousInput = input;
-        previousOutput = flushDenormal(output);
-
-        if (!isFinite(output) || !isFinite(previousOutput)) {
-            reset();
-            return 0.0f;
-        }
-        return output;
-    }
-};
-
-/**
- * Block based RMS level detector with asymmetric attack/release smoothing.
- *
- * The detector operates on the mean square of a block (a few milliseconds),
- * which is perceptually adequate for bass material and cheap enough to run per
- * block instead of per sample.
- */
-class LevelDetector {
+class ResidualHighPass {
 public:
-    void prepare(float sampleRate, float attackMs, float releaseMs)
+    static constexpr int kOrder = 8;
+    static constexpr double kStopbandAttenuationDb = 40.0;
+
+    void design(double sampleRate, double stopbandEdgeHz)
     {
-        if (!isFinite(sampleRate) || sampleRate < 1000.0f)
-            sampleRate = 48000.0f;
-        attackCoefficient = timeConstant(sampleRate, attackMs);
-        releaseCoefficient = timeConstant(sampleRate, releaseMs);
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+        const double edge = clampDouble(stopbandEdgeHz, 10.0, sampleRate * 0.4);
+        const double cutoff = edge * kCutoffRatio;
+
+        constexpr double kQ[kOrder / 2] = {0.5097955791041592, 0.6013448869350453,
+                                           0.8999762231364156, 2.5629154477415055};
+
+        for (int section = 0; section < kOrder / 2; ++section)
+            sections_[section].designHighPass(sampleRate, cutoff, kQ[section]);
+    }
+
+    void reset()
+    {
+        for (int section = 0; section < kOrder / 2; ++section)
+            sections_[section].reset();
+    }
+
+    double process(double input)
+    {
+        double value = input;
+        for (int section = 0; section < kOrder / 2; ++section)
+            value = sections_[section].process(value);
+        return sanitize(value, 8.0);
+    }
+
+private:
+    /** 10^(+40 dB / (20 * 8)) = 10^(1/4): cutoff above f3 so f3 is 40 dB down. */
+    static constexpr double kCutoffRatio = 1.7782794100389228;
+    Biquad sections_[kOrder / 2];
+};
+
+/**
+ * Look-ahead peak protector.
+ *
+ * 1 ms look-ahead, -0.5 dBFS ceiling, 60 ms release and a quadratic soft knee.
+ * The applied gain is the sliding minimum of the per-sample targets over the
+ * look-ahead window, so the ceiling is guaranteed for every sample; the rise
+ * back to unity is smoothed with the release time. Disabled it is a bit exact
+ * pass-through with zero latency.
+ */
+class PeakLimiter {
+public:
+    static constexpr double kCeilingLinear = 0.9440608762859234; // -0.5 dBFS
+    static constexpr int kCapacity = 256;
+
+    void prepare(double sampleRate, bool enabled)
+    {
+        if (!isFinite(sampleRate) || sampleRate < 1000.0)
+            sampleRate = 48000.0;
+
+        enabled_ = enabled;
+        lookahead_ = static_cast<int>(clampDouble(sampleRate * 0.001, 1.0, kCapacity - 2));
+        releaseCoefficient_ = clampDouble(1.0 - std::exp(-1.0 / (0.060 * sampleRate)),
+                                          1.0e-6, 1.0);
+        kneeStart_ = kCeilingLinear * std::pow(10.0, -2.0 / 20.0); // 2 dB knee
         reset();
     }
 
     void reset()
     {
-        meanSquare = 0.0f;
+        for (int i = 0; i < kCapacity; ++i) {
+            left_[i] = 0.0;
+            right_[i] = 0.0;
+            targets_[i] = 1.0;
+        }
+        counter_ = 0;
+        head_ = 0;
+        count_ = 0;
+        gain_ = 1.0;
     }
 
-    /** Accumulates one channel of a block. */
-    void process(const float* samples, int count)
+    bool isEnabled() const { return enabled_; }
+
+    void processFrame(double& left, double& right)
     {
-        if (count <= 0)
+        if (!enabled_)
             return;
 
-        double sum = 0.0;
-        for (int i = 0; i < count; ++i) {
-            const float sample = isFinite(samples[i]) ? samples[i] : 0.0f;
-            sum += static_cast<double>(sample) * static_cast<double>(sample);
+        const int slot = static_cast<int>(counter_ % kCapacity);
+        left_[slot] = left;
+        right_[slot] = right;
+
+        const double peak = std::fmax(std::fabs(left), std::fabs(right));
+        double target = 1.0;
+
+        if (peak > kneeStart_) {
+            const double ratio = kCeilingLinear / peak;
+            if (peak >= kCeilingLinear) {
+                target = ratio;
+            }
+            else {
+                const double t = (peak - kneeStart_) / (kCeilingLinear - kneeStart_);
+                target = 1.0 - t * t * (1.0 - ratio);
+            }
+        }
+        targets_[slot] = target;
+
+        // Monotonic queue of targets: the front is the minimum of the window.
+        while (count_ > 0) {
+            const int back = static_cast<int>(queue_[(head_ + count_ - 1) % kCapacity] % kCapacity);
+            if (targets_[back] >= target)
+                --count_;
+            else
+                break;
+        }
+        queue_[(head_ + count_) % kCapacity] = counter_;
+        ++count_;
+
+        while (count_ > 0 && queue_[head_] < counter_ - static_cast<long long>(lookahead_)) {
+            head_ = (head_ + 1) % kCapacity;
+            --count_;
         }
 
-        const float blockMeanSquare = static_cast<float>(sum / static_cast<double>(count));
-        if (!isFinite(blockMeanSquare) || blockMeanSquare < 0.0f) {
-            meanSquare = 0.0f;
-            return;
+        const double windowMinimum = count_ > 0
+            ? targets_[static_cast<int>(queue_[head_] % kCapacity)]
+            : 1.0;
+
+        if (windowMinimum < gain_)
+            gain_ = windowMinimum; // instant: the window already spans the look-ahead
+        else
+            gain_ += (windowMinimum - gain_) * releaseCoefficient_;
+        gain_ = clampDouble(gain_, 0.0, 1.0);
+
+        if (counter_ < static_cast<long long>(lookahead_)) {
+            left = 0.0;
+            right = 0.0;
+        }
+        else {
+            const int read = static_cast<int>((counter_ - lookahead_) % kCapacity);
+            left = sanitize(left_[read] * gain_, 4.0);
+            right = sanitize(right_[read] * gain_, 4.0);
         }
 
-        const float coefficient =
-            blockMeanSquare > meanSquare ? attackCoefficient : releaseCoefficient;
-        meanSquare += coefficient * (blockMeanSquare - meanSquare);
-        meanSquare = flushDenormal(meanSquare);
-    }
-
-    /** Smoothed level in dBFS, floored at -120 dB. */
-    float levelDb() const
-    {
-        return linearToDb(std::sqrt(meanSquare));
+        ++counter_;
     }
 
 private:
-    static float timeConstant(float sampleRate, float milliseconds)
-    {
-        if (!isFinite(milliseconds) || milliseconds <= 0.0f)
-            milliseconds = 1.0f;
-        const float seconds = milliseconds * 0.001f;
-        const float coefficient = 1.0f - std::exp(-1.0f / (seconds * sampleRate));
-        return clampFloat(coefficient, 1.0e-4f, 1.0f);
-    }
-
-    float attackCoefficient = 0.5f;
-    float releaseCoefficient = 0.01f;
-    float meanSquare = 0.0f;
+    double left_[kCapacity] = {};
+    double right_[kCapacity] = {};
+    double targets_[kCapacity] = {};
+    long long queue_[kCapacity] = {};
+    long long counter_ = 0;
+    int head_ = 0;
+    int count_ = 0;
+    int lookahead_ = 48;
+    bool enabled_ = true;
+    double gain_ = 1.0;
+    double releaseCoefficient_ = 0.001;
+    double kneeStart_ = 0.75;
 };
 
 } // namespace dsp

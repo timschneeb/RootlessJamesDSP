@@ -1,20 +1,24 @@
 /*
- * FGSBass - psychoacoustic bass extension through residual harmonics.
+ * FGSBass v1.0 - psychoacoustic bass extension through residual harmonics.
  *
  * Public configuration contract shared by the JNI bridge and the DSP core.
- * The design follows the three variants of Figure 3 in US 5,930,373
- * ("Method and apparatus for enhancing the bass response of an audio signal").
+ * The signal flow follows Figure 4 of US 5,930,373 ("Method and apparatus for
+ * enhancing the bass response of an audio signal"): a low band is derived with
+ * a Linkwitz-Riley 4th-order crossover, its mid signal feeds a non-linear
+ * device (NLD) closed loop, and the generated residual is added back through a
+ * level curve and a harmonic low pass.
  *
- *   Figure 3A - full-wave residual generation, fixed harmonic level with a
- *               loudness dependent correction.
- *   Figure 3B - fundamental/harmonic matching: the residual is scaled to the
- *               perceived loudness of the low frequency band, with a masking
- *               margin so it stays musical instead of harsh.
- *   Figure 3C - residue expansion ratio: the residual energy is kept at a
- *               controlled ratio of the low frequency energy.
+ * The module exposes exactly four user controls:
  *
- * All values below are validated by Processor::configure(); out of range input
- * is clamped, never trusted.
+ *   Freq       32 .. 256 Hz   low/high split; also fixes f1 (mid high pass) and
+ *                             f3 (residual high pass)
+ *   Harmonics -24 .. +6 dB    level of the generated residual
+ *   Decay     0.15 .. 0.6     feedback gain g of the NLD loop
+ *   Dynamics  0.67 .. 2.0     residual ratio RR'; r = 2 RR' / (2 + RR')
+ *
+ * Response curve and original-bass level are fixed internally, as specified.
+ * All values are validated by Processor::configure(); out of range input is
+ * clamped, never trusted.
  */
 
 #ifndef FGSBASS_CONFIG_H
@@ -22,45 +26,69 @@
 
 namespace fgsbass {
 
-/** Selectable processing variants. The integer values are part of the JNI contract. */
-enum class Mode : int {
-    /** US 5,930,373 Figure 3A: full-wave rectified residual harmonics. */
-    FullWaveResidual = 0,
-    /** US 5,930,373 Figure 3B: fundamental/harmonic loudness matching (masking aware). */
-    FundamentalMatching = 1,
-    /** US 5,930,373 Figure 3C: residue expansion ratio control. */
-    ResidueExpansion = 2,
-};
+/** Lowest permitted crossover frequency, in hertz. */
+constexpr float kMinFrequencyHz = 32.0f;
+/** Highest permitted crossover frequency, in hertz. */
+constexpr float kMaxFrequencyHz = 256.0f;
+/** Factory default crossover frequency, in hertz. */
+constexpr float kDefaultFrequencyHz = 100.0f;
 
-/** Number of variants exposed to the UI. */
-constexpr int kModeCount = 3;
+/** Lowest permitted harmonic level, in dB. */
+constexpr float kMinHarmonicsGainDb = -24.0f;
+/** Highest permitted harmonic level, in dB. */
+constexpr float kMaxHarmonicsGainDb = 6.0f;
+/** Factory default harmonic level, in dB. */
+constexpr float kDefaultHarmonicsGainDb = -8.0f;
 
-/** Lowest permitted low/high split frequency, in hertz. */
-constexpr float kMinCrossoverHz = 40.0f;
-/** Highest permitted low/high split frequency, in hertz. */
-constexpr float kMaxCrossoverHz = 160.0f;
+/** Level at or below which the harmonic arm is considered muted (test hook). */
+constexpr float kHarmonicsMuteDb = -60.0f;
 
-/** Lowest permitted level of the residual harmonics, in dB. */
-constexpr float kMinHarmonicsGainDb = -12.0f;
-/** Highest permitted level of the residual harmonics, in dB. */
-constexpr float kMaxHarmonicsGainDb = 18.0f;
+/** Lowest permitted feedback gain of the NLD loop. */
+constexpr float kMinDecay = 0.15f;
+/** Highest permitted feedback gain of the NLD loop. */
+constexpr float kMaxDecay = 0.6f;
+/** Factory default feedback gain. */
+constexpr float kDefaultDecay = 0.3f;
+
+/** Lowest permitted residual ratio RR'. */
+constexpr float kMinDynamics = 0.67f;
+/** Highest permitted residual ratio RR'. */
+constexpr float kMaxDynamics = 2.0f;
+/** Factory default residual ratio RR'. */
+constexpr float kDefaultDynamics = 1.34f;
+
+inline float clampValue(float value, float minimum, float maximum)
+{
+    if (!(value == value))
+        return minimum;
+    if (value < minimum)
+        return minimum;
+    if (value > maximum)
+        return maximum;
+    return value;
+}
 
 /**
- * Snapshot of the user facing configuration.
+ * Maps the user facing Dynamics control (RR') onto the expansion ratio r used
+ * by the residual level curve: r = 2 RR' / (2 + RR').
  *
- * A default constructed snapshot is a "bypass" configuration: the processor is
- * disabled and would be transparent if enabled by accident.
+ * RR' = 0.67 gives r ~ 0.502 and RR' = 2.0 gives r = 1.0, which is exactly the
+ * 0.5 .. 1.0 range of the reference curve family.
  */
+inline float expansionRatioFromDynamics(float dynamics)
+{
+    const float rr = clampValue(dynamics, kMinDynamics, kMaxDynamics);
+    return 2.0f * rr / (2.0f + rr);
+}
+
+/** Snapshot of the user facing configuration. */
 struct Parameters {
     bool enabled = false;
-    Mode mode = Mode::FullWaveResidual;
-    float crossoverHz = 90.0f;
-    /** Amount of the original low frequency band kept in the output, 0..1. */
-    float lfMix = 0.35f;
-    /** Nominal level of the generated harmonics, dB. */
-    float harmonicsGainDb = 6.0f;
-    /** How strongly the loudness model may correct the harmonic level, 0..1. */
-    float loudnessSensitivity = 0.5f;
+    float frequencyHz = kDefaultFrequencyHz;
+    float harmonicsGainDb = kDefaultHarmonicsGainDb;
+    float decay = kDefaultDecay;
+    float dynamics = kDefaultDynamics;
+    bool peakProtector = true;
 };
 
 } // namespace fgsbass

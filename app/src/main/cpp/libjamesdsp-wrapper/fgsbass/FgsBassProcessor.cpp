@@ -1,66 +1,102 @@
 #include "FgsBassProcessor.h"
 
-#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace fgsbass {
 
 namespace {
 
-// --- Loudness / control law constants ---------------------------------------
+// --- Fixed internal design ---------------------------------------------------
 
-/** Below this LF level the residual fades out: no bass, no harmonics. */
-constexpr float kGateLfDb = -75.0f;
-/** Gain applied when the gate is closed (audible silence, not a hard cut). */
-constexpr float kSilenceGainDb = -90.0f;
+/** Mid high pass f1 = max(20 Hz, Freq / 3). */
+constexpr double kMidHighPassMinHz = 20.0;
+constexpr double kMidHighPassRatio = 1.0 / 3.0;
 
-/** LF level at which the loudness compensation is neutral, dBFS. */
-constexpr float kReferenceLfDb = -24.0f;
-/** Slope of the loudness compensation, dB of correction per dB of LF deficit. */
-constexpr float kLoudnessCompensationSlope = 0.5f;
-/** Positive ceiling of the loudness compensation, dB. */
-constexpr float kMaxLoudnessCompensationDb = 12.0f;
-/** Negative ceiling of the loudness compensation, dB. */
-constexpr float kMinLoudnessCompensationDb = -6.0f;
+/** Harmonic low pass sits at min(8 x Freq, 2 kHz). */
+constexpr double kHarmonicLowPassRatio = 8.0;
+constexpr double kHarmonicLowPassMaxHz = 2000.0;
 
-/** 3B: how far the residual sits below the LF band to avoid masking artefacts. */
-constexpr float kMaskingMarginDb = 3.0f;
-/** 3C: target residual-to-LF energy ratio, dB. */
-constexpr float kResidueRatioDb = -6.0f;
+/** Feedback is soft clipped to +/-2 before it re-enters the loop. */
+constexpr double kFeedbackClip = 2.0;
 
-/** Bounds of the dynamically applied gain, dB. */
-constexpr float kMinAppliedGainDb = -60.0f;
-constexpr float kMaxAppliedGainDb = 18.0f;
+/**
+ * C(0) of the reference curve: b0 / a0 of the published coefficient set for
+ * r = 0.7649 (b0 = 0.02355287194791, a0 = 0.00510207976355).
+ */
+constexpr double kCurveSaturation = 0.02355287194791 / 0.00510207976355;
 
-/** Detector time constants: fast enough to track bass notes, slow enough to not pump. */
-constexpr float kLfAttackMs = 10.0f;
-constexpr float kLfReleaseMs = 120.0f;
-constexpr float kResidualAttackMs = 10.0f;
-constexpr float kResidualReleaseMs = 150.0f;
+/** Reference point of the loudness calibration: 80 Hz at -20 dBFS. */
+constexpr double kReferenceToneHz = 80.0;
+constexpr double kCalibrationLevelDb = -20.0;
+constexpr int kCalibrationFrames = 2048;
+constexpr int kCalibrationSettleFrames = kCalibrationFrames / 4;
 
-/** Memoryless gain smoothing. */
-constexpr float kGainAttackMs = 8.0f;
-constexpr float kGainReleaseMs = 180.0f;
+/** Smoothing time constants, in milliseconds. */
+constexpr double kFaderSmoothingMs = 20.0;
+constexpr double kControlSmoothingMs = 25.0;
+constexpr double kCurveFastMs = 1.5;
+constexpr double kCurveSlowMs = 6.0;
 
-/** The residual itself may never exceed this amplitude before summation. */
-constexpr float kResidualLimit = 0.95f;
-/** Absolute internal ceiling, slightly above full scale so the limiter decides. */
-constexpr float kOutputLimit = 1.5f;
+/** Absolute internal safety ceiling, the limiter decides the real peak. */
+constexpr double kOutputSafetyLimit = 4.0;
 
-/** Band edges used to derive the equal loudness weights. */
-constexpr float kLfBandLowHz = 30.0f;
-constexpr float kLfBandHighRatio = 1.4f;
-constexpr float kResidualBandHighRatio = 8.0f;
-constexpr float kResidualBandHighMaxHz = 1200.0f;
+/** Coefficient refresh deadband, in hertz. */
+constexpr double kFrequencyDeadbandHz = 0.05;
 
-float smoothingCoefficient(float sampleRate, int framesInBlock, float timeMs)
+inline double fastLog2(double value)
 {
-    const float seconds = static_cast<float>(framesInBlock) / sampleRate;
-    const float tau = std::max(timeMs, 0.1f) * 0.001f;
-    return dsp::clampFloat(1.0f - std::exp(-seconds / tau), 1.0e-4f, 1.0f);
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+
+    const int exponent = static_cast<int>((bits >> 52) & 0x7ffu) - 1023;
+    bits = (bits & 0x000fffffffffffffull) | 0x3ff0000000000000ull;
+
+    double mantissa = 0.0;
+    std::memcpy(&mantissa, &bits, sizeof(mantissa)); // [1, 2)
+
+    const double y = (mantissa - 1.0) / (mantissa + 1.0);
+    const double y2 = y * y;
+    // 2/ln(2) * (y + y^3/3 + y^5/5), error < 1e-4 for y in [-1/3, 1/3].
+    const double mantissaLog = 2.8853900817779268 * y * (1.0 + y2 * (0.3333333333333333 +
+                                                                     y2 * 0.2));
+    return static_cast<double>(exponent) + mantissaLog;
+}
+
+inline double fastExp2(double value)
+{
+    const double shifted = dsp::clampDouble(value, -60.0, 60.0) + 1023.0;
+    const double floored = std::floor(shifted);
+    const double fraction = shifted - floored;
+
+    const std::uint64_t exponentBits = static_cast<std::uint64_t>(floored) << 52;
+    double scale = 1.0;
+    std::memcpy(&scale, &exponentBits, sizeof(scale));
+
+    // 2^f for f in [0, 1), Taylor series of exp(f ln 2) up to f^4.
+    const double poly = 1.0 + fraction * (0.6931471805599453 +
+                                          fraction * (0.2402265069591007 +
+                                                      fraction * (0.0555041086648216 +
+                                                                  fraction * 0.0096181291076285)));
+    return scale * poly;
+}
+
+/** C(u) before the two-pole smoothing, with the fast pow approximation. */
+inline double rawGainCurve(double power, double exponent)
+{
+    const double u = (power > 0.0 ? power : 0.0) + 1.0e-9;
+    const double value = fastExp2(exponent * fastLog2(u));
+    return value < kCurveSaturation ? value : kCurveSaturation;
 }
 
 } // namespace
+
+double Processor::gainCurve(double residualPower, double expansionRatio)
+{
+    const double ratio = dsp::clampDouble(expansionRatio, 0.5, 1.0);
+    return rawGainCurve(residualPower, (ratio - 1.0) * 0.5);
+}
 
 void Processor::setSampleRate(float sampleRate)
 {
@@ -70,20 +106,17 @@ void Processor::setSampleRate(float sampleRate)
     revision_.fetch_add(1u, std::memory_order_release);
 }
 
-void Processor::configure(bool enabled, int mode, float crossoverHz, float lfMix,
-                          float harmonicsGainDb, float loudnessSensitivity)
+void Processor::configure(bool enabled, float frequencyHz, float harmonicsGainDb, float decay,
+                          float dynamics, bool peakProtector)
 {
-    const int sanitizedMode = std::min(std::max(mode, 0), kModeCount - 1);
-
     enabled_.store(enabled ? 1 : 0, std::memory_order_relaxed);
-    mode_.store(sanitizedMode, std::memory_order_relaxed);
-    crossoverHz_.store(dsp::clampFloat(crossoverHz, kMinCrossoverHz, kMaxCrossoverHz),
+    frequencyHz_.store(clampValue(frequencyHz, kMinFrequencyHz, kMaxFrequencyHz),
                        std::memory_order_relaxed);
-    lfMix_.store(dsp::clampFloat(lfMix, 0.0f, 1.0f), std::memory_order_relaxed);
-    harmonicsGainDb_.store(dsp::clampFloat(harmonicsGainDb, kMinHarmonicsGainDb, kMaxHarmonicsGainDb),
+    harmonicsGainDb_.store(clampValue(harmonicsGainDb, kMinHarmonicsGainDb, kMaxHarmonicsGainDb),
                            std::memory_order_relaxed);
-    loudnessSensitivity_.store(dsp::clampFloat(loudnessSensitivity, 0.0f, 1.0f),
-                               std::memory_order_relaxed);
+    decay_.store(clampValue(decay, kMinDecay, kMaxDecay), std::memory_order_relaxed);
+    dynamics_.store(clampValue(dynamics, kMinDynamics, kMaxDynamics), std::memory_order_relaxed);
+    peakProtector_.store(peakProtector ? 1 : 0, std::memory_order_relaxed);
     revision_.fetch_add(1u, std::memory_order_release);
 }
 
@@ -92,109 +125,251 @@ bool Processor::isEnabled() const
     return enabled_.load(std::memory_order_relaxed) != 0;
 }
 
-dsp::Shaper Processor::shaperForMode(Mode mode)
-{
-    switch (mode) {
-        case Mode::FullWaveResidual:
-            return dsp::Shaper::FullWaveRectifier;
-        case Mode::FundamentalMatching:
-            return dsp::Shaper::HalfWaveRectifier;
-        case Mode::ResidueExpansion:
-            return dsp::Shaper::SoftClip;
-        default:
-            return dsp::Shaper::FullWaveRectifier;
-    }
-}
-
 void Processor::updateDspState(float sampleRate, int channels, unsigned int revision)
 {
+    const bool rateChanged = (sampleRate != activeSampleRate_) || (channels != activeChannels_);
+
     parameters_.enabled = enabled_.load(std::memory_order_relaxed) != 0;
-    parameters_.mode = static_cast<Mode>(
-        std::min(std::max(mode_.load(std::memory_order_relaxed), 0), kModeCount - 1));
-    parameters_.crossoverHz = dsp::clampFloat(
-        crossoverHz_.load(std::memory_order_relaxed), kMinCrossoverHz, kMaxCrossoverHz);
-    parameters_.lfMix = dsp::clampFloat(lfMix_.load(std::memory_order_relaxed), 0.0f, 1.0f);
-    parameters_.harmonicsGainDb = dsp::clampFloat(
-        harmonicsGainDb_.load(std::memory_order_relaxed), kMinHarmonicsGainDb, kMaxHarmonicsGainDb);
-    parameters_.loudnessSensitivity = dsp::clampFloat(
-        loudnessSensitivity_.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    parameters_.frequencyHz = clampValue(frequencyHz_.load(std::memory_order_relaxed),
+                                         kMinFrequencyHz, kMaxFrequencyHz);
+    parameters_.harmonicsGainDb = clampValue(harmonicsGainDb_.load(std::memory_order_relaxed),
+                                             kMinHarmonicsGainDb, kMaxHarmonicsGainDb);
+    parameters_.decay = clampValue(decay_.load(std::memory_order_relaxed), kMinDecay, kMaxDecay);
+    parameters_.dynamics = clampValue(dynamics_.load(std::memory_order_relaxed), kMinDynamics,
+                                      kMaxDynamics);
+    parameters_.peakProtector = peakProtector_.load(std::memory_order_relaxed) != 0;
 
     activeSampleRate_ = sampleRate;
     activeChannels_ = channels;
     activeRevision_ = revision;
 
-    const dsp::Shaper shaper = shaperForMode(parameters_.mode);
+    const double sr = static_cast<double>(sampleRate);
+    const double frequency = static_cast<double>(parameters_.frequencyHz);
 
-    for (int channel = 0; channel < kMaxChannels; ++channel) {
-        ChannelState& state = channels_[channel];
-        // Linkwitz-Riley 4th-order crossover: cascade two 2nd-order
-        // Butterworth sections (Q = 1/sqrt(2)) in each branch. At Fc each
-        // branch is -6 dB; the low/high branches have matching phase and sum
-        // to a flat magnitude response when recombined at unity gain.
-        constexpr float kButterworthQ = 0.70710678118f;
-        state.splitLow.setLowPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
-        state.splitLow2.setLowPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
-        state.splitHigh.setHighPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
-        state.splitHigh2.setHighPass(sampleRate, parameters_.crossoverHz, kButterworthQ);
-        state.harmonics.prepare(sampleRate, parameters_.crossoverHz);
-        state.harmonics.setShaper(shaper);
-        state.lfDetector.prepare(sampleRate, kLfAttackMs, kLfReleaseMs);
-        state.residualDetector.prepare(sampleRate, kResidualAttackMs, kResidualReleaseMs);
+    frequencySmoother_.prepare(sr, kControlSmoothingMs);
+    harmonicsSmoother_.prepare(sr, kFaderSmoothingMs);
+    decaySmoother_.prepare(sr, kControlSmoothingMs);
+    dynamicsSmoother_.prepare(sr, kControlSmoothingMs);
+    curveSmootherFast_.prepare(sr, kCurveFastMs);
+    curveSmootherSlow_.prepare(sr, kCurveSlowMs);
+
+    if (rateChanged || !coefficientsValid_) {
+        frequencySmoother_.snap(frequency);
+        harmonicsSmoother_.snap(static_cast<double>(parameters_.harmonicsGainDb));
+        decaySmoother_.snap(static_cast<double>(parameters_.decay));
+        dynamicsSmoother_.snap(static_cast<double>(parameters_.dynamics));
+        curveSmootherFast_.snap(1.0);
+        curveSmootherSlow_.snap(1.0);
+
+        for (int channel = 0; channel < kMaxChannels; ++channel) {
+            channels_[channel].dc.design(sr, 5.0);
+            channels_[channel].split.reset();
+            channels_[channel].split.design(sr, frequency);
+        }
+
+        midHighPass_.reset();
+        feedbackHighPass_.reset();
+        harmonicLowPass_.reset();
+        residualHighPass_.reset();
+        feedbackSample_ = 0.0;
+
+        limiter_.prepare(sr, parameters_.peakProtector);
+
+        designedFrequency_ = -1.0;
+        coefficientCounter_ = 0;
+    }
+    else if (limiter_.isEnabled() != parameters_.peakProtector) {
+        limiter_.prepare(sr, parameters_.peakProtector);
     }
 
-    lfWeightDb_ = dsp::LoudnessModel::bandWeightDb(
-        kLfBandLowHz, parameters_.crossoverHz * kLfBandHighRatio);
-    residualWeightDb_ = dsp::LoudnessModel::bandWeightDb(
-        parameters_.crossoverHz,
-        std::fmin(parameters_.crossoverHz * kResidualBandHighRatio, kResidualBandHighMaxHz));
+    calibrationDirty_ = true;
 
-    attackCoefficient_ = smoothingCoefficient(sampleRate, kMaxBlockFrames, kGainAttackMs);
-    releaseCoefficient_ = smoothingCoefficient(sampleRate, kMaxBlockFrames, kGainReleaseMs);
-    previousGainLinear_ = dsp::dbToLinear(smoothedGainDb_);
+    if (!parameters_.enabled)
+        resetArm();
 }
 
-float Processor::computeTargetGainDb(float lfLevelDb, float residualLevelDb) const
+void Processor::resetArm()
 {
-    if (!dsp::isFinite(lfLevelDb) || lfLevelDb <= kGateLfDb)
-        return kSilenceGainDb;
+    feedbackSample_ = 0.0;
+    curveSmootherFast_.snap(1.0);
+    curveSmootherSlow_.snap(1.0);
+    midHighPass_.reset();
+    feedbackHighPass_.reset();
+    harmonicLowPass_.reset();
+    residualHighPass_.reset();
+    limiter_.reset();
+    armActive_ = false;
+}
 
-    // Perceived loudness (relative phon) of both bands.
-    const float lfLoudness = lfLevelDb + lfWeightDb_;
-    const float residualLoudness = residualLevelDb + residualWeightDb_;
+void Processor::designCoefficients()
+{
+    const double sr = static_cast<double>(activeSampleRate_) > 0.0
+        ? static_cast<double>(activeSampleRate_)
+        : 48000.0;
+    const double frequency = dsp::clampDouble(frequencySmoother_.current(),
+                                              static_cast<double>(kMinFrequencyHz),
+                                              static_cast<double>(kMaxFrequencyHz));
+    const double midHz = std::fmax(kMidHighPassMinHz, frequency * kMidHighPassRatio);
+    const double harmonicHz = std::fmin(kHarmonicLowPassRatio * frequency,
+                                        kHarmonicLowPassMaxHz);
 
-    // Quiter LF material receives more harmonic support, louder material less:
-    // this is the "loudness analysis" branch of Figure 3.
-    const float compensation = dsp::clampFloat(
-        (kReferenceLfDb - lfLevelDb) * kLoudnessCompensationSlope,
-        kMinLoudnessCompensationDb,
-        kMaxLoudnessCompensationDb) * parameters_.loudnessSensitivity;
+    const int channels = activeChannels_ > 0 ? activeChannels_ : kMaxChannels;
+    for (int channel = 0; channel < channels; ++channel)
+        channels_[channel].split.design(sr, frequency);
 
-    float targetDb = parameters_.harmonicsGainDb;
+    midHighPass_.design(sr, midHz, dsp::kButterworthQ);
+    feedbackHighPass_.design(sr, midHz, dsp::kButterworthQ);
+    harmonicLowPass_.design(sr, harmonicHz, dsp::kButterworthQ);
+    residualHighPass_.design(sr, frequency);
 
-    switch (parameters_.mode) {
-        case Mode::FullWaveResidual:
-            // 3A: fixed harmonic level with loudness dependent correction.
-            targetDb += compensation;
-            break;
+    designedFrequency_ = frequency;
+    coefficientsValid_ = true;
+}
 
-        case Mode::FundamentalMatching:
-            // 3B: match the perceived level of the fundamental, sitting slightly
-            // below it so the ear keeps using the original bass as the reference.
-            targetDb += (lfLoudness - residualLoudness) - kMaskingMarginDb;
-            break;
-
-        case Mode::ResidueExpansion:
-            // 3C: hold the residue expansion ratio (residual energy relative to
-            // the LF energy) at a fixed, comfortable value.
-            targetDb += (lfLoudness + kResidueRatioDb) - residualLoudness;
-            break;
-
-        default:
-            targetDb += compensation;
-            break;
+void Processor::tickCoefficients()
+{
+    if (coefficientsValid_ && coefficientCounter_ < kCoefficientBlockFrames) {
+        ++coefficientCounter_;
+        return;
     }
 
-    return dsp::clampFloat(targetDb, kMinAppliedGainDb, kMaxAppliedGainDb);
+    coefficientCounter_ = 1;
+
+    const double frequency = frequencySmoother_.current();
+    if (coefficientsValid_ && std::fabs(frequency - designedFrequency_) < kFrequencyDeadbandHz)
+        return;
+
+    designCoefficients();
+}
+
+void Processor::recomputeCalibration()
+{
+    const double sr = static_cast<double>(activeSampleRate_) > 0.0
+        ? static_cast<double>(activeSampleRate_)
+        : 48000.0;
+    const double frequency = static_cast<double>(parameters_.frequencyHz);
+    const double midHz = std::fmax(kMidHighPassMinHz, frequency * kMidHighPassRatio);
+    const double harmonicHz = std::fmin(kHarmonicLowPassRatio * frequency,
+                                        kHarmonicLowPassMaxHz);
+    const double exponent = (static_cast<double>(expansionRatioFromDynamics(
+                                 parameters_.dynamics)) - 1.0) * 0.5;
+    const double decay = static_cast<double>(parameters_.decay);
+
+    dsp::Lr4Split split;
+    dsp::Svf midFilter;
+    dsp::Svf feedbackFilter;
+    dsp::Svf harmonicFilter;
+    dsp::ResidualHighPass residualFilter;
+
+    split.design(sr, frequency);
+    midFilter.design(sr, midHz, dsp::kButterworthQ);
+    feedbackFilter.design(sr, midHz, dsp::kButterworthQ);
+    harmonicFilter.design(sr, harmonicHz, dsp::kButterworthQ);
+    residualFilter.design(sr, frequency);
+
+    const double amplitude = std::pow(10.0, kCalibrationLevelDb * 0.05);
+    const double omega = 2.0 * dsp::kPi * kReferenceToneHz / sr;
+
+    double phase = 0.0;
+    double feedback = 0.0;
+    double sum = 0.0;
+
+    for (int frame = 0; frame < kCalibrationFrames; ++frame) {
+        const double input = amplitude * std::sin(phase);
+        phase += omega;
+        if (phase > 2.0 * dsp::kPi)
+            phase -= 2.0 * dsp::kPi;
+
+        double low = 0.0;
+        double high = 0.0;
+        split.process(input, low, high);
+
+        const double mid = midFilter.processHigh(low);
+        const double loopInput = mid * (1.0 + feedback);
+        const double residual = residualFilter.process(loopInput);
+        const double curve = rawGainCurve(residual * residual, exponent);
+
+        const double feedbackTarget = curve * decay * feedbackFilter.processHigh(loopInput);
+        feedback = dsp::clampDouble(kFeedbackClip * std::tanh(feedbackTarget / kFeedbackClip),
+                                    -kFeedbackClip, kFeedbackClip);
+
+        const double arm = harmonicFilter.processLow(curve * residual);
+        if (frame >= kCalibrationSettleFrames && dsp::isFinite(arm))
+            sum += arm * arm;
+    }
+
+    const int measuredFrames = kCalibrationFrames - kCalibrationSettleFrames;
+    const double rms = std::sqrt(sum / static_cast<double>(measuredFrames));
+    const double referenceRms = amplitude / std::sqrt(2.0);
+
+    calibrationGain_ = (dsp::isFinite(rms) && rms > 1.0e-7)
+        ? dsp::clampDouble(referenceRms / rms, 0.01, 100.0)
+        : 1.0;
+    calibrationDirty_ = false;
+}
+
+void Processor::processFrame(float* frame, int channels)
+{
+    const double frequency = frequencySmoother_.next(static_cast<double>(parameters_.frequencyHz));
+    (void)frequency;
+
+    const double harmonicsDb = harmonicsSmoother_.next(
+        parameters_.harmonicsGainDb <= kHarmonicsMuteDb
+            ? -120.0
+            : static_cast<double>(parameters_.harmonicsGainDb));
+    const double decay = decaySmoother_.next(static_cast<double>(parameters_.decay));
+    const double dynamics = dynamicsSmoother_.next(static_cast<double>(parameters_.dynamics));
+    const double expansionRatio = 2.0 * dynamics / (2.0 + dynamics);
+    const double exponent = (expansionRatio - 1.0) * 0.5;
+
+    double low[kMaxChannels] = {0.0, 0.0};
+    double high[kMaxChannels] = {0.0, 0.0};
+
+    for (int channel = 0; channel < channels; ++channel) {
+        const double input = dsp::sanitize(static_cast<double>(frame[channel]), 8.0);
+        const double cleaned = channels_[channel].dc.process(input);
+        channels_[channel].split.process(cleaned, low[channel], high[channel]);
+    }
+
+    double mid = (channels == 1) ? low[0] : 0.5 * (low[0] + low[1]);
+    mid = midHighPass_.processHigh(mid);
+
+    const double loopInput = mid * (1.0 + feedbackSample_);
+    const double residual = residualHighPass_.process(loopInput);
+
+    const double curve = rawGainCurve(residual * residual, exponent);
+    const double curveFast = curveSmootherFast_.next(curve);
+    const double smoothedCurve = curveSmootherSlow_.next(curveFast);
+
+    const double feedbackTarget = smoothedCurve * decay * feedbackHighPass_.processHigh(loopInput);
+    feedbackSample_ = dsp::clampDouble(
+        kFeedbackClip * std::tanh(feedbackTarget / kFeedbackClip), -kFeedbackClip, kFeedbackClip);
+    if (!dsp::isFinite(feedbackSample_))
+        feedbackSample_ = 0.0;
+
+    const double armLow = harmonicLowPass_.processLow(smoothedCurve * residual);
+    const double harmonics = calibrationGain_ * dsp::dbToLinear(harmonicsDb) * armLow;
+
+    for (int channel = 0; channel < channels; ++channel)
+        frame[channel] = high[channel] + low[channel] + harmonics;
+
+    if (channels == 1) {
+        double left = frame[0];
+        double right = frame[0];
+        limiter_.processFrame(left, right);
+        frame[0] = left;
+    }
+    else {
+        double left = frame[0];
+        double right = frame[1];
+        limiter_.processFrame(left, right);
+        frame[0] = left;
+        frame[1] = right;
+    }
+
+    for (int channel = 0; channel < channels; ++channel)
+        frame[channel] = static_cast<float>(
+            dsp::sanitize(static_cast<double>(frame[channel]), kOutputSafetyLimit));
 }
 
 void Processor::process(float* interleaved, int frames, int channels)
@@ -211,85 +386,23 @@ void Processor::process(float* interleaved, int frames, int channels)
     const unsigned int revision = revision_.load(std::memory_order_acquire);
 
     if (sampleRate != activeSampleRate_ || revision != activeRevision_ ||
-        channels != activeChannels_) {
+        channels != activeChannels_)
         updateDspState(sampleRate, channels, revision);
-    }
 
     if (!parameters_.enabled) {
-        // Park the smoother at silence so re-enabling fades in instead of jumping.
-        smoothedGainDb_ = kSilenceGainDb;
-        previousGainLinear_ = 0.0f;
+        if (armActive_)
+            resetArm();
         return;
     }
 
-    const float lfMix = parameters_.lfMix;
-    int offset = 0;
+    armActive_ = true;
 
-    while (offset < frames) {
-        const int blockFrames = std::min(frames - offset, kMaxBlockFrames);
-        // Recompute the smoothing coefficients for the real block size.
-        attackCoefficient_ = smoothingCoefficient(sampleRate, blockFrames, kGainAttackMs);
-        releaseCoefficient_ = smoothingCoefficient(sampleRate, blockFrames, kGainReleaseMs);
+    if (calibrationDirty_)
+        recomputeCalibration();
 
-        // 1. Split, generate and detect, channel by channel.
-        for (int channel = 0; channel < channels; ++channel) {
-            ChannelState& state = channels_[channel];
-            float* lf = lfScratch_[channel];
-            float* hf = hfScratch_[channel];
-            float* residual = residualScratch_[channel];
-
-            for (int i = 0; i < blockFrames; ++i) {
-                const int index = (offset + i) * channels + channel;
-                const float input = dsp::sanitize(interleaved[index], 8.0f);
-
-                const float lowBand = state.splitLow2.process(state.splitLow.process(input));
-                const float highBand = state.splitHigh2.process(state.splitHigh.process(input));
-
-                lf[i] = lowBand;
-                hf[i] = highBand;
-                residual[i] = state.harmonics.process(lowBand);
-            }
-
-            state.lfDetector.process(lf, blockFrames);
-            state.residualDetector.process(residual, blockFrames);
-        }
-
-        // 2. Linked loudness measurement: one gain for all channels.
-        float lfLevelDb = 0.0f;
-        float residualLevelDb = 0.0f;
-        for (int channel = 0; channel < channels; ++channel) {
-            lfLevelDb += channels_[channel].lfDetector.levelDb();
-            residualLevelDb += channels_[channel].residualDetector.levelDb();
-        }
-        lfLevelDb /= static_cast<float>(channels);
-        residualLevelDb /= static_cast<float>(channels);
-
-        // 3. Control law plus asymmetric smoothing.
-        const float targetGainDb = computeTargetGainDb(lfLevelDb, residualLevelDb);
-        const float coefficient = targetGainDb > smoothedGainDb_ ? attackCoefficient_ : releaseCoefficient_;
-        smoothedGainDb_ += coefficient * (targetGainDb - smoothedGainDb_);
-        smoothedGainDb_ = dsp::clampFloat(smoothedGainDb_, kSilenceGainDb, kMaxAppliedGainDb);
-
-        const float startGain = previousGainLinear_;
-        const float endGain = dsp::dbToLinear(smoothedGainDb_);
-        const float gainStep = blockFrames > 0
-            ? (endGain - startGain) / static_cast<float>(blockFrames)
-            : 0.0f;
-
-        // 4. Recombination: HFSignal + lfMix * LFSignal + G(t) * RHSignal.
-        for (int i = 0; i < blockFrames; ++i) {
-            const float gain = startGain + gainStep * static_cast<float>(i);
-            for (int channel = 0; channel < channels; ++channel) {
-                const float residual = dsp::clampFloat(
-                    gain * residualScratch_[channel][i], -kResidualLimit, kResidualLimit);
-                const float mixed = hfScratch_[channel][i] + lfMix * lfScratch_[channel][i];
-                const int index = (offset + i) * channels + channel;
-                interleaved[index] = dsp::sanitize(mixed + residual, kOutputLimit);
-            }
-        }
-
-        previousGainLinear_ = endGain;
-        offset += blockFrames;
+    for (int frameIndex = 0; frameIndex < frames; ++frameIndex) {
+        tickCoefficients();
+        processFrame(interleaved + static_cast<long>(frameIndex) * channels, channels);
     }
 }
 
