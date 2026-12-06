@@ -184,8 +184,11 @@ jobs:
           echo "Building RootlessFull${SUFFIX}"
           echo "Target ABI: ${ABI}"
 
+          # Build the full Rootless + Full variant. ABI splits and the
+          # universal APK are configured by app/build.gradle.kts.
+          # Do not pass android.injected.build.abi here: that IDE-only override
+          # can suppress the normal APK output layout on CI.
           ./gradlew --no-daemon --stacktrace \
-            -Pandroid.injected.build.abi="${ABI}" \
             "assembleRootlessFull${SUFFIX}" \
             2>&1 | tee gradle-build.log
 
@@ -266,24 +269,65 @@ jobs:
           VARIANT: ${{ inputs.variant || 'debug' }}
           ABI: ${{ inputs.abi || 'arm64-v8a' }}
         run: |
-          set -eu
+          set -euo pipefail
 
-          # AGP may place multi-flavor APKs in nested or combined-flavor
-          # directories. Collect the outputs instead of assuming one layout.
+          # Gradle/AGP output directories differ between plugin versions and
+          # flavor dimensions. Search the whole app build tree, not a guessed path.
           rm -rf dist
           mkdir -p dist
+
+          count=0
           while IFS= read -r -d '' apk; do
-            cp "$apk" dist/
-          done < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
+            count=$((count + 1))
+            safe_name="${apk#./}"
+            safe_name="${safe_name//\//_}"
+            cp "$apk" "dist/$safe_name"
+          done < <(find . -type f -name '*.apk' \
+            -not -path './.git/*' \
+            -not -path './.gradle/*' \
+            -not -path '*/.gradle/*' -print0)
 
-          shopt -s nullglob
-          apks=(dist/*.apk)
-
-          if [ "${#apks[@]}" -eq 0 ]; then
-            echo "::error::Gradle completed but no APK was found under app/build/outputs/apk"
-            find app/build/outputs -maxdepth 5 -type f -print || true
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Gradle reported success but did not leave any APK file in the workspace."
+            echo "Build output files:"
+            find app/build -type f -print | sort | tail -200 || true
+            echo "Gradle package task diagnostics:"
+            grep -E 'packageRootlessFull|assembleRootlessFull|BUILD SUCCESSFUL|BUILD FAILED' gradle-build.log || true
             exit 1
           fi
+
+          # Verify that at least one produced APK actually contains native
+          # libraries for the requested Android ABI.
+          python3 - "$ABI" dist/*.apk <<'PY'
+          import sys
+          import zipfile
+
+          abi = sys.argv[1]
+          apks = sys.argv[2:]
+          if not apks:
+              raise SystemExit("No APK files were collected")
+
+          matches = []
+          for apk in apks:
+              try:
+                  with zipfile.ZipFile(apk) as archive:
+                      libs = [
+                          name for name in archive.namelist()
+                          if name.startswith(f"lib/{abi}/") and name.endswith(".so")
+                      ]
+                  print(f"{apk}: {len(libs)} native libraries for {abi}")
+                  if libs:
+                      matches.append(apk)
+              except zipfile.BadZipFile:
+                  print(f"ERROR: invalid APK/ZIP: {apk}")
+          if not matches:
+              raise SystemExit(
+                  f"No generated APK contains native libraries for requested ABI {abi}"
+              )
+          print("Verified APK(s):")
+          for apk in matches:
+              print(apk)
+          PY
 
           {
             echo "FGSBass APK build"
@@ -292,15 +336,13 @@ jobs:
             echo "ref: ${GITHUB_REF}"
             echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo "variant: ${VARIANT}"
-            echo "abi: ${ABI}"
+            echo "requested_abi: ${ABI}"
             echo "built_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-            for apk in "${apks[@]}"; do
+            for apk in dist/*.apk; do
               echo "apk: ${apk}"
               echo "size_bytes: $(stat -c '%s' "$apk")"
               echo "sha256: $(sha256sum "$apk" | cut -d' ' -f1)"
             done
-
           } | tee build-info.txt
 
           cat build-info.txt >> "$GITHUB_STEP_SUMMARY"
