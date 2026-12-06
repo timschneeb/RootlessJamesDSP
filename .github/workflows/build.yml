@@ -1,22 +1,55 @@
-name: Build Convolver Base APK
+name: FGSBass
 
+# The APK is never built automatically: it runs only from the Actions tab
+# (workflow_dispatch) with an explicit variant and ABI. Pushes touching the DSP
+# module only run the host unit tests, which take seconds.
 on:
-  push:
-    branches:
-      - feat/convolver-base
-      - feat/convolver-con-submodulos-integrados
-      - feat/fgsbass-us5930373-fig3
-      - fix/fgsbass-wrapper-include
   workflow_dispatch:
+    inputs:
+      variant:
+        description: Build variant
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      abi:
+        description: Target ABI
+        type: choice
+        options:
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+        default: arm64-v8a
+  push:
+    paths:
+      - 'app/src/main/cpp/libjamesdsp-wrapper/fgsbass/**'
+      - 'tools/fgsbass-tests/**'
+      - '.github/workflows/build.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build rootless full debug APK
+  dsp-tests:
+    name: Host DSP tests
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and run the host tests
+        run: sh tools/fgsbass-tests/run.sh
+
+  apk:
+    name: Build ${{ inputs.variant }} APK (${{ inputs.abi }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -33,14 +66,28 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
+      - name: Cache Gradle and NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ${{ env.ANDROID_HOME }}/ndk
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/gradle-wrapper.properties', '**/CMakeLists.txt') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
-      - name: Build debug APK
-        id: build
+      - name: Build APK
+        env:
+          VARIANT: ${{ inputs.variant }}
+          ABI: ${{ inputs.abi }}
         run: |
           set -o pipefail
-          ./gradlew --no-daemon --stacktrace assembleRootlessFullDebug 2>&1 | tee gradle-build.log
+          chmod +x ./gradlew
+          SUFFIX="$(printf '%s' "${VARIANT}" | sed 's/^./\U&/')"
+          ./gradlew --no-daemon --stacktrace \
+            -Pandroid.injected.build.abi="${ABI}" \
+            "assembleRootlessFull${SUFFIX}" 2>&1 | tee gradle-build.log
 
       - name: Publish compiler diagnostics
         if: failure()
@@ -72,9 +119,10 @@ jobs:
               print(f"::error::You must fix the issue: {esc(body[:1500])}")
           PY
 
-      - name: Upload APK artifacts
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JamesDSP-Convolver-Base-APK
-          path: app/build/outputs/apk/rootlessFull/debug/*.apk
+          name: JamesDSP-FGSBass-${{ inputs.variant }}-${{ inputs.abi }}
+          path: app/build/outputs/apk/rootlessFull/${{ inputs.variant }}/*.apk
+          retention-days: 7
           if-no-files-found: error
