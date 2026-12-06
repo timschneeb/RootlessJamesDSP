@@ -7,22 +7,18 @@ import android.content.IntentFilter
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.AudioEffectHidden
 import me.timschneeberger.rootlessjamesdsp.MainApplication
-import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.getParameterInt
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.setParameter
-import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.setParameterCharBuffer
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.setParameterFloatArray
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.setParameterImpulseResponseBuffer
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
-import me.timschneeberger.rootlessjamesdsp.utils.extensions.crc
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.toShort
 import timber.log.Timber
 import java.util.UUID
-import kotlin.math.roundToInt
 
 class JamesDspRemoteEngine(
     context: Context,
@@ -33,12 +29,17 @@ class JamesDspRemoteEngine(
 
     private var convolverSampleRate = 0
 
+    /**
+     * FGSBass lives in this app's native wrapper, not in the system audio effect
+     * used by the remote engine, so the namespace is not applied here.
+     */
+    override val supportsFgsBass: Boolean get() = false
+
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Constants.ACTION_SAMPLE_RATE_UPDATED -> syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER))
                 Constants.ACTION_PREFERENCES_UPDATED -> syncWithPreferences()
-                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
                 Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> rebootEngine()
                 Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { clearCache(); syncWithPreferences() }
             }
@@ -64,7 +65,6 @@ class JamesDspRemoteEngine(
         val filter = IntentFilter()
         filter.addAction(Constants.ACTION_PREFERENCES_UPDATED)
         filter.addAction(Constants.ACTION_SAMPLE_RATE_UPDATED)
-        filter.addAction(Constants.ACTION_SERVICE_RELOAD_LIVEPROG)
         filter.addAction(Constants.ACTION_SERVICE_HARD_REBOOT_CORE)
         filter.addAction(Constants.ACTION_SERVICE_SOFT_REBOOT_CORE)
         context.registerLocalReceiver(broadcastReceiver, filter)
@@ -131,90 +131,6 @@ class JamesDspRemoteEngine(
         ) == AudioEffect.SUCCESS
     }
 
-    override fun setCompanderInternal(
-        enable: Boolean,
-        timeConstant: Float,
-        granularity: Int,
-        tfTransforms: Int,
-        bands: DoubleArray
-    ): Boolean {
-        return (effect.setParameterFloatArray(
-            115,
-            floatArrayOf(timeConstant, granularity.toFloat(), tfTransforms.toFloat()) + bands.map { it.toFloat() }
-        ) == AudioEffect.SUCCESS) and (effect.setParameter(1200, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setReverb(enable: Boolean, preset: Int): Boolean {
-        var ret = true
-        if (enable)
-            ret = effect.setParameter(128, preset.toShort()) == AudioEffect.SUCCESS
-        return ret and (effect.setParameter(1203, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setCrossfeed(enable: Boolean, mode: Int): Boolean {
-        var ret = true
-        if (enable)
-            ret = effect.setParameter(188, mode.toShort()) == AudioEffect.SUCCESS
-        return ret and (effect.setParameter(1208, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setCrossfeedCustom(enable: Boolean, fcut: Int, feed: Int): Boolean {
-        throw UnsupportedOperationException()
-    }
-
-    override fun setBassBoost(enable: Boolean, maxGain: Float): Boolean {
-        var ret = true
-        if (enable)
-            ret = effect.setParameter(112, maxGain.roundToInt().toShort()) == AudioEffect.SUCCESS
-        return ret and (effect.setParameter(1201, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setStereoEnhancement(enable: Boolean, level: Float): Boolean {
-        var ret = true
-        if (enable)
-            ret = effect.setParameter(137, level.roundToInt().toShort()) == AudioEffect.SUCCESS
-        return ret and (effect.setParameter(1204, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setVacuumTube(enable: Boolean, level: Float): Boolean {
-        var ret = true
-        if (enable)
-            ret = effect.setParameter(150, (level * 1000).roundToInt().toShort()) == AudioEffect.SUCCESS
-        return ret and (effect.setParameter(1206, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setMultiEqualizerInternal(
-        enable: Boolean,
-        filterType: Int,
-        interpolationMode: Int,
-        bands: DoubleArray,
-    ): Boolean {
-        var ret = true
-
-        if (enable) {
-            val properties = floatArrayOf(
-                filterType.toFloat(),
-                if(interpolationMode == 1) 1.0f else -1.0f
-            ) + bands.map { it.toFloat() }
-            ret = effect.setParameterFloatArray(116, properties) == AudioEffect.SUCCESS
-        }
-
-        return ret and (effect.setParameter(1202, enable.toShort()) == AudioEffect.SUCCESS)
-    }
-
-    override fun setVdcInternal(enable: Boolean, vdc: String): Boolean {
-        val prevCrc = this.ddcHash
-        val currentCrc = vdc.crc()
-
-        Timber.i("VDC hash before: $prevCrc, current: $currentCrc")
-        if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10009, vdc)
-            effect.setParameter(25001, currentCrc) // Commit hash
-        }
-
-        return effect.setParameter(1212, enable.toShort()) == AudioEffect.SUCCESS
-    }
-
     override fun setConvolverInternal(
         enable: Boolean,
         impulseResponse: FloatArray,
@@ -237,6 +153,17 @@ class JamesDspRemoteEngine(
         return effect.setParameter(1205, enable.toShort()) == AudioEffect.SUCCESS
     }
 
+    protected override fun setFgsBass(
+        enable: Boolean,
+        frequencyHz: Float,
+        harmonicsGainDb: Float,
+        decay: Float,
+        dynamics: Float,
+    ): Boolean {
+        Timber.w("FGSBass is not available in the remote (system effect) engine")
+        return false
+    }
+
     fun reloadConvolverIfSampleRateChanged() {
         val currentSampleRate = sampleRate.toInt()
         if (currentSampleRate > 0 && currentSampleRate != convolverSampleRate) {
@@ -247,41 +174,6 @@ class JamesDspRemoteEngine(
         }
     }
 
-    override fun setGraphicEqInternal(enable: Boolean, bands: String): Boolean {
-        val prevCrc = this.graphicEqHash
-        val currentCrc = bands.crc()
-
-        Timber.i("GraphicEQ hash before: $prevCrc, current: $currentCrc")
-        if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10006, bands)
-            effect.setParameter(25000, currentCrc) // Commit hash
-        }
-
-        return effect.setParameter(1210, enable.toShort()) == AudioEffect.SUCCESS
-    }
-
-    override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
-        val prevCrc = this.liveprogHash
-        val currentCrc = script.crc()
-
-        Timber.i("Liveprog hash before: $prevCrc, current: $currentCrc")
-        if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10010, script)
-            effect.setParameter(25002, currentCrc) // Commit hash
-        }
-
-        return effect.setParameter(1213, enable.toShort()) == AudioEffect.SUCCESS
-    }
-
-    // Feature support
-    override fun supportsEelVmAccess(): Boolean { return false }
-    override fun supportsCustomCrossfeed(): Boolean { return false }
-
-    // EEL VM utilities (unavailable)
-    override fun enumerateEelVariables(): ArrayList<EelVmVariable> { return arrayListOf() }
-    override fun manipulateEelVariable(name: String, value: Float): Boolean { return false }
-    override fun freezeLiveprogExecution(freeze: Boolean) {}
-
     // Status
     val pid: Int
         get() = effect.getParameterInt(20002) ?: -1
@@ -289,20 +181,6 @@ class JamesDspRemoteEngine(
         get() = pid > 0
     val isSampleRateAbnormal: Boolean
         get() = sampleRate <= 0
-    val paramCommitCount: Int
-        get() = effect.getParameterInt(19998) ?: -1
-    val isPresetInitialized: Boolean
-        get() = paramCommitCount > 0
-    val bufferLength: Int
-        get() = effect.getParameterInt(19999) ?: -1
-    val allocatedBlockLength: Int
-        get() = effect.getParameterInt(20000) ?: -1
-    val graphicEqHash: Int
-        get() = effect.getParameterInt(30000) ?: -1
-    val ddcHash: Int
-        get() = effect.getParameterInt(30001) ?: -1
-    val liveprogHash: Int
-        get() = effect.getParameterInt(30002) ?: -1
     val convolverHash: Int
         get() = effect.getParameterInt(30003) ?: -1
 

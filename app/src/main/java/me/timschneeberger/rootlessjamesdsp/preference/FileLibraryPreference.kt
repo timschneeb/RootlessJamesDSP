@@ -26,8 +26,7 @@ class FileLibraryPreference(context: Context, attrs: AttributeSet?) :
 
             summaryProvider = SummaryProvider<ListPreference> {
                 if(it.entry.isNullOrBlank())
-                    if(isLiveprog()) context.getString(R.string.liveprog_no_script_selected) else context.getString(
-                        R.string.filelibrary_no_file_selected)
+                    context.getString(R.string.filelibrary_no_file_selected)
                 else
                     it.entry
             }
@@ -95,8 +94,6 @@ class FileLibraryPreference(context: Context, attrs: AttributeSet?) :
 
     fun hasCorrectExtension(it: String): Boolean {
         return (isIrs() && hasIrsExtension(it)) ||
-                (isVdc() && hasVdcExtension(it)) ||
-                (isLiveprog() && hasLiveprogExtension(it)) ||
                 (isPreset() && hasPresetExtension(it))
     }
 
@@ -107,12 +104,6 @@ class FileLibraryPreference(context: Context, attrs: AttributeSet?) :
             true
     }
 
-    fun isLiveprog(): Boolean {
-        return type.lowercase() == "liveprog"
-    }
-    fun isVdc(): Boolean {
-        return type.lowercase() == "ddc"
-    }
     fun isIrs(): Boolean {
         return type.lowercase() == "convolver"
     }
@@ -123,19 +114,11 @@ class FileLibraryPreference(context: Context, attrs: AttributeSet?) :
     companion object {
         val types = mapOf(
             "Convolver" to listOf(".flac", ".wav", ".irs"),
-            "Liveprog" to listOf(".eel"),
-            "DDC" to listOf(".vdc"),
             "Presets" to listOf(".tar")
         )
 
         fun hasIrsExtension(it: String): Boolean {
             return types["Convolver"]!!.any { ext -> it.endsWith(ext) }
-        }
-        fun hasLiveprogExtension(it: String): Boolean {
-            return types["Liveprog"]!!.any { ext -> it.endsWith(ext) }
-        }
-        fun hasVdcExtension(it: String): Boolean {
-            return types["DDC"]!!.any { ext -> it.endsWith(ext) }
         }
         fun hasPresetExtension(it: String): Boolean {
             return types["Presets"]!!.any { ext -> it.endsWith(ext) }

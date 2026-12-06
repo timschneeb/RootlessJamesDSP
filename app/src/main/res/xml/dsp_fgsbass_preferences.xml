@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <me.timschneeberger.rootlessjamesdsp.preference.SwitchPreferenceGroup
+        android:key="@string/key_fgsbass_enable"
+        android:disableDependentsState="false"
+        android:defaultValue="false"
+        android:title="@string/fgsbass_enable"
+        android:summary="@string/fgsbass_description"
+        android:icon="@drawable/ic_baseline_sine_wave_24dp"
+        app:iconSpaceReserved="false">
+
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
+            android:key="@string/key_fgsbass_frequency"
+            android:title="@string/fgsbass_frequency"
+            android:summary="@string/fgsbass_frequency_summary"
+            android:defaultValue="100"
+            app:minValue="32"
+            app:maxValue="256"
+            app:seekBarIncrement="2"
+            app:precision="0"
+            app:unit="Hz"
+            app:showSeekBarValue="true"
+            app:updatesContinuously="true"
+            app:iconSpaceReserved="false" />
+
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
+            android:key="@string/key_fgsbass_harmonics_gain"
+            android:title="@string/fgsbass_harmonics_gain"
+            android:summary="@string/fgsbass_harmonics_gain_summary"
+            android:defaultValue="-8"
+            app:minValue="-24"
+            app:maxValue="6"
+            app:seekBarIncrement="1"
+            app:precision="1"
+            app:unit=" dB"
+            app:showSeekBarValue="true"
+            app:updatesContinuously="true"
+            app:iconSpaceReserved="false" />
+
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
+            android:key="@string/key_fgsbass_decay"
+            android:title="@string/fgsbass_decay"
+            android:summary="@string/fgsbass_decay_summary"
+            android:defaultValue="0.3"
+            app:minValue="0.15"
+            app:maxValue="0.6"
+            app:stepSize="0.01"
+            app:precision="2"
+            app:showSeekBarValue="true"
+            app:updatesContinuously="true"
+            app:iconSpaceReserved="false" />
+
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
+            android:key="@string/key_fgsbass_dynamics"
+            android:title="@string/fgsbass_dynamics"
+            android:summary="@string/fgsbass_dynamics_summary"
+            android:defaultValue="1.34"
+            app:minValue="0.67"
+            app:maxValue="2"
+            app:stepSize="0.01"
+            app:precision="2"
+            app:showSeekBarValue="true"
+            app:updatesContinuously="true"
+            app:iconSpaceReserved="false" />
+    </me.timschneeberger.rootlessjamesdsp.preference.SwitchPreferenceGroup>
+</PreferenceScreen>

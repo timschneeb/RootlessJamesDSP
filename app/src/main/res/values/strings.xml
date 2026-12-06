@@ -200,6 +200,18 @@
     <string name="convolver_convolution_mode_shrink">Shrink</string>
     <string name="convolver_convolution_mode_minimum_phase_shrink">Minimum phase transform and shrink</string>
 
+    <!-- FGSBass v1.0: psychoacoustic bass extension (US 5,930,373, Figure 4) -->
+    <string name="fgsbass_enable">FGSBass</string>
+    <string name="fgsbass_description">Bass extension through residual harmonics and a non-linear feedback loop</string>
+    <string name="fgsbass_frequency">Frequency</string>
+    <string name="fgsbass_frequency_summary">Crossover frequency. It also sets the mid high pass (Freq / 3) and the residual high pass (Freq)</string>
+    <string name="fgsbass_harmonics_gain">Harmonics</string>
+    <string name="fgsbass_harmonics_gain_summary">Level of the synthesised residual. 0 dB matches the loudness of the removed fundamental at 80 Hz, -20 dBFS</string>
+    <string name="fgsbass_decay">Decay</string>
+    <string name="fgsbass_decay_summary">Feedback gain of the non-linear loop. Higher values sustain the harmonics longer</string>
+    <string name="fgsbass_dynamics">Dynamics</string>
+    <string name="fgsbass_dynamics_summary">Residual ratio RR′. Controls how strongly the harmonics follow the program level</string>
+
     <string name="ddc_enable">ViPER-DDC</string>
     <string name="ddc_file">DDC file</string>
 

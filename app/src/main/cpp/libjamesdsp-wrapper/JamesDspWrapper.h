@@ -1,20 +1,19 @@
-#ifndef DSPHOST_H
-#define DSPHOST_H
+#ifndef JAMES_DSP_WRAPPER_H
+#define JAMES_DSP_WRAPPER_H
 
 #include <jni.h>
+
+#include <future>
+
+#include "fgsbass/FgsBassProcessor.h"
 
 typedef struct
 {
     void* dsp;
     JNIEnv* env;
     jobject callbackInterface;
-    jmethodID callbackOnLiveprogOutput;
-    jmethodID callbackOnLiveprogExec;
-    jmethodID callbackOnLiveprogResult;
-    jmethodID callbackOnVdcParseError;
+    /* FGSBass psychoacoustic bass extension, owned by this wrapper instance. */
+    fgsbass::Processor* fgsbass;
 } JamesDspWrapper;
 
-/* C interop function */
-static void receiveLiveprogStdOut(const char* buffer, void* userData);
-
-#endif // DSPHOST_H
+#endif // JAMES_DSP_WRAPPER_H

@@ -28,6 +28,7 @@ add_library( # Sets the name of the library.
 
         # Provides a relative path to your source file(s).
         ${LIBJAMESDSP_SOURCE_FILES}
+        # EEL stdout hook required by the EEL2 engine inside libjamesdsp
         EELStdOutExtension.c
         EELStdOutExtension.h)
 

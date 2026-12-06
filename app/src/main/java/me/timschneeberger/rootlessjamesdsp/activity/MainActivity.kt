@@ -46,7 +46,6 @@ import me.timschneeberger.rootlessjamesdsp.fragment.DspFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.FileLibraryDialogFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.LibraryLoadErrorFragment
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspRemoteEngine
-import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
@@ -634,9 +633,6 @@ class MainActivity : BaseActivity() {
 
         override fun onReceive(context: Context, intent: Intent) {
             when (ProcessorMessage.Type.fromInt(intent.getIntExtra(ProcessorMessage.TYPE, 0))) {
-                ProcessorMessage.Type.VdcParseError -> {
-                    makeSnackbar(getString(R.string.message_vdc_corrupt)).show()
-                }
                 ProcessorMessage.Type.ConvolverParseError -> {
                     when(ProcessorMessage.ConvolverErrorCode.fromInt(
                         intent.getIntExtra(ProcessorMessage.Param.ConvolverErrorCode.name, 0)
@@ -646,16 +642,6 @@ class MainActivity : BaseActivity() {
                         else -> null
                     }?.let {
                         makeSnackbar(getString(it)).show()
-                    }
-                }
-                ProcessorMessage.Type.LiveprogOutput -> {}
-                ProcessorMessage.Type.LiveprogExec -> {}
-                ProcessorMessage.Type.LiveprogResult -> {
-                    val ret = intent.getIntExtra(ProcessorMessage.Param.LiveprogResultCode.name, 1)
-                    if(ret <= 0)
-                    {
-                        val msg = JamesDspWrapper.eelErrorCodeToString(ret)
-                        makeSnackbar(getString(R.string.message_liveprog_compile_fail) + " ($msg)").show()
                     }
                 }
                 else -> {}
@@ -694,20 +680,6 @@ class MainActivity : BaseActivity() {
 
                 titleRes = R.string.intent_import_preset
                 subDir = "Presets"
-            }
-            name.endsWith(".eel") -> {
-                titleRes = R.string.intent_import_liveprog
-                subDir = "Liveprog"
-                namespace = Constants.PREF_LIVEPROG
-                key = R.string.key_liveprog_file
-                keyEnable = R.string.key_liveprog_enable
-            }
-            name.endsWith(".vdc") -> {
-                titleRes = R.string.intent_import_vdc
-                subDir = "DDC"
-                namespace = Constants.PREF_DDC
-                key = R.string.key_ddc_file
-                keyEnable = R.string.key_ddc_enable
             }
             name.endsWith(".irs") || name.endsWith(".wav") -> {
                 titleRes = R.string.intent_import_irs
