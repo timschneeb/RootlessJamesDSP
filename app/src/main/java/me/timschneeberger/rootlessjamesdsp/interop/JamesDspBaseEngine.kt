@@ -195,11 +195,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     abstract fun setOutputControl(threshold: Float, release: Float, postGain: Float): Boolean
 
     /**
-     * Applies the FGSBass configuration to the native processor.
+     * Applies the FGSBass v1.0 configuration to the native processor
+     * (US 5,930,373, Figure 4).
      *
-     * @param mode 0 = 3A, 1 = 3B, 2 = 3C (US 5,930,373, Figure 3)
-     * @param lfMix 0..1 amount of the original low band kept in the output
-     * @param loudnessSensitivity 0..1 strength of the equal-loudness correction
+     * @param frequencyHz low/high split in Hz (32..256); it also fixes f1 and f3
+     * @param harmonicsGainDb level of the residual harmonics in dB (-24..+6)
+     * @param decay feedback gain of the non-linear loop (0.15..0.6)
+     * @param dynamics residual ratio RR' (0.67..2.0); r = 2 RR' / (2 + RR')
      */
     protected abstract fun setFgsBass(
         enable: Boolean,
