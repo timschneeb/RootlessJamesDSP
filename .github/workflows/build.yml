@@ -1,13 +1,58 @@
+
 name: FGSBass
 
-# The APK is never built automatically: it runs only from the Actions tab
-# (workflow_dispatch) with an explicit variant and ABI. Pushes touching the DSP
-# m: true
+# Automatic builds on matching pushes.
+# Push builds use debug + arm64-v8a.
+# Manual builds allow selecting variant and ABI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Build variant
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+        required: true
+      abi:
+        description: Target ABI
+        type: choice
+        options:
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+        default: arm64-v8a
+        required: true
+
+  push:
+    paths:
+      - 'app/src/main/cpp/libjamesdsp-wrapper/fgsbass/**'
+      - 'app/src/main/cpp/libjamesdsp-wrapper/JamesDspWrapper.*'
+      - 'app/src/main/cpp/libjamesdsp-wrapper/CMakeLists.txt'
+      - 'app/src/main/java/me/timschneeberger/rootlessjamesdsp/interop/**'
+      - 'app/src/main/java/me/timschneeberger/rootlessjamesdsp/utils/Constants.kt'
+      - 'app/src/main/res/xml/dsp_fgsbass_preferences.xml'
+      - 'app/src/main/res/values/keys.xml'
+      - 'app/src/main/res/values/strings.xml'
+      - 'app/src/main/res/values/arrays.xml'
+      - 'tools/fgsbass-tests/**'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   DSP_MODULE: app/src/main/cpp/libjamesdsp-wrapper/fgsbass
 
 jobs:
+
+  # JOB 1: Validate repository sources
   validate:
     name: Validate sources
     runs-on: ubuntu-latest
@@ -17,5 +62,247 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check the project layout
+      - name: Check project layout
+        shell: bash
         run: |
+          set -eu
+
+          missing=0
+
+          for path in \
+            "$DSP_MODULE/FgsBassConfig.h" \
+            "$DSP_MODULE/FgsBassFilters.h" \
+            "$DSP_MODULE/FgsBassProcessor.h" \
+            "$DSP_MODULE/FgsBassProcessor.cpp" \
+            "app/src/main/cpp/libjamesdsp-wrapper/JamesDspWrapper.cpp" \
+            "app/src/main/cpp/libjamesdsp-wrapper/CMakeLists.txt" \
+            "app/src/main/res/xml/dsp_fgsbass_preferences.xml" \
+            "tools/fgsbass-tests/run.sh" \
+            "./gradlew"; do
+
+            if [ ! -e "$path" ]; then
+              echo "::error file=$path::required file is missing"
+              missing=1
+            fi
+          done
+
+          exit "$missing"
+
+      - name: Validate build configuration
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.variant || 'debug' }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
+        run: |
+          set -eu
+
+          case "$VARIANT" in
+            debug|release) ;;
+            *)
+              echo "::error::Unsupported variant: $VARIANT"
+              exit 1
+              ;;
+          esac
+
+          case "$ABI" in
+            arm64-v8a|armeabi-v7a|x86_64) ;;
+            *)
+              echo "::error::Unsupported ABI: $ABI"
+              exit 1
+              ;;
+          esac
+
+          echo "Variant: $VARIANT"
+          echo "ABI: $ABI"
+          echo "Event: $GITHUB_EVENT_NAME"
+
+  # JOB 2: Host DSP tests
+  dsp-tests:
+    name: Host DSP tests
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and run host tests
+        shell: bash
+        run: |
+          set -eu
+          sh tools/fgsbass-tests/run.sh
+
+  # JOB 3: Android APK build
+  apk:
+    name: Build ${{ inputs.variant || 'debug' }} APK (${{ inputs.abi || 'arm64-v8a' }})
+    needs:
+      - validate
+      - dsp-tests
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Cache Gradle and NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ${{ env.ANDROID_HOME }}/ndk
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/gradle-wrapper.properties', '**/CMakeLists.txt') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Build Android APK
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.variant || 'debug' }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
+        run: |
+          set -o pipefail
+
+          chmod +x ./gradlew
+
+          SUFFIX="${VARIANT^}"
+
+          echo "Building RootlessFull${SUFFIX}"
+          echo "Target ABI: ${ABI}"
+
+          ./gradlew --no-daemon --stacktrace \
+            -Pandroid.injected.build.abi="${ABI}" \
+            "assembleRootlessFull${SUFFIX}" \
+            2>&1 | tee gradle-build.log
+
+      - name: Publish compiler diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          try:
+              log = open(
+                  "gradle-build.log",
+                  encoding="utf-8",
+                  errors="replace"
+              ).read()
+          except FileNotFoundError:
+              raise SystemExit(0)
+
+          root = os.getcwd() + os.sep
+
+          def esc(text):
+              return (
+                  text.replace("%", "%25")
+                  .replace("\r", "")
+                  .replace("\n", "%0A")
+              )
+
+          pattern = re.compile(
+              r"^e: file://(?P<file>[^:\n]+):"
+              r"(?P<line>\d+):(?P<col>\d+) (?P<msg>.*)$",
+              re.M
+          )
+
+          found = 0
+
+          for m in pattern.finditer(log):
+              rel = m.group("file").replace(root, "")
+              print(
+                  f"::error file={rel},"
+                  f"line={m.group('line')},"
+                  f"col={m.group('col')}::"
+                  f"{esc(m.group('msg'))}"
+              )
+              found += 1
+
+          if found == 0:
+              m = re.search(
+                  r"\* What went wrong:(.*?)(\n\* Try:|\nBUILD FAILED)",
+                  log,
+                  re.S
+              )
+
+              body = (
+                  m.group(1).strip()
+                  if m
+                  else "Build failed without compiler diagnostics"
+              )
+
+              print(
+                  f"::error::Build failed: {esc(body[:1500])}"
+              )
+          PY
+
+      - name: Upload Gradle log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log-${{ inputs.variant || 'debug' }}-${{ inputs.abi || 'arm64-v8a' }}
+          path: gradle-build.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Verify generated APK
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.variant || 'debug' }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
+        run: |
+          set -eu
+
+          shopt -s nullglob
+
+          apks=(app/build/outputs/apk/rootlessFull/"${VARIANT}"/*.apk)
+
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::No APK generated"
+            exit 1
+          fi
+
+          {
+            echo "FGSBass APK build"
+            echo "commit: $(git rev-parse HEAD)"
+            echo "commit_short: $(git rev-parse --short HEAD)"
+            echo "ref: ${GITHUB_REF}"
+            echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "variant: ${VARIANT}"
+            echo "abi: ${ABI}"
+            echo "built_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+            for apk in "${apks[@]}"; do
+              echo "apk: ${apk}"
+              echo "size_bytes: $(stat -c '%s' "$apk")"
+              echo "sha256: $(sha256sum "$apk" | cut -d' ' -f1)"
+            done
+
+          } | tee build-info.txt
+
+          cat build-info.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JamesDSP-FGSBass-${{ inputs.variant || 'debug' }}-${{ inputs.abi || 'arm64-v8a' }}
+          path: |
+            app/build/outputs/apk/rootlessFull/${{ inputs.variant || 'debug' }}/*.apk
+            build-info.txt
+          retention-days: 7
+          if-no-files-found: error
