@@ -79,8 +79,9 @@ public:
     /**
      * Residual level curve C(u) with u = y^2, for the given expansion ratio r.
      *
-     * For r = r_ref = 0.7649 this is exactly the published rational form
-     * (b0 + b1 u + b2 u^2) / (a0 + a1 u + a2 u^2): C(0) = 4.61584, C(1) = 1,
+     * For r = r_ref = 2 RR'_default / (2 + RR'_default) = 0.802395, the ratio the
+     * default Dynamics setting reaches, this is exactly the published rational
+     * form (b0 + b1 u + b2 u^2) / (a0 + a1 u + a2 u^2): C(0) = 4.61584, C(1) = 1,
      * C(inf) = 0.96254. Other ratios scale the deviation from unity, so
      * C_r(1) = 1 always and r = 1 is a flat curve. Exposed for the host tests.
      */

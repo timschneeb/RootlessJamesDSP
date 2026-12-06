@@ -290,66 +290,6 @@ struct DcBlocker {
     }
 };
 
-/** Transposed direct form II biquad with double precision state. */
-struct Biquad {
-    double b0 = 1.0;
-    double b1 = 0.0;
-    double b2 = 0.0;
-    double a1 = 0.0;
-    double a2 = 0.0;
-    double z1 = 0.0;
-    double z2 = 0.0;
-
-    void reset()
-    {
-        z1 = 0.0;
-        z2 = 0.0;
-    }
-
-    double process(double input)
-    {
-        const double output = b0 * input + z1;
-        z1 = b1 * input - a1 * output + z2;
-        z2 = b2 * input - a2 * output;
-
-        if (!isFinite(output) || !isFinite(z1) || !isFinite(z2)) {
-            reset();
-            return 0.0;
-        }
-
-        z1 = flushDenormal(z1);
-        z2 = flushDenormal(z2);
-        return output;
-    }
-
-    /** 2nd-order high pass (RBJ audio EQ cookbook). */
-    void designHighPass(double sampleRate, double frequencyHz, double q)
-    {
-        if (!isFinite(sampleRate) || sampleRate < 1000.0)
-            sampleRate = 48000.0;
-        const double frequency = clampDouble(frequencyHz, 1.0, sampleRate * 0.45);
-        const double quality = clampDouble(q, 0.1, 20.0);
-
-        const double omega = 2.0 * kPi * frequency / sampleRate;
-        const double alpha = std::sin(omega) / (2.0 * quality);
-        const double cosOmega = std::cos(omega);
-        const double a0 = 1.0 + alpha;
-
-        if (!isFinite(a0) || std::fabs(a0) < 1.0e-12) {
-            b0 = 1.0;
-            b1 = b2 = a1 = a2 = 0.0;
-            reset();
-            return;
-        }
-
-        b0 = (1.0 + cosOmega) * 0.5 / a0;
-        b1 = -(1.0 + cosOmega) / a0;
-        b2 = b0;
-        a1 = -2.0 * cosOmega / a0;
-        a2 = (1.0 - alpha) / a0;
-    }
-};
-
 /**
  * Residual high pass of the NLD loop: 4th-order elliptic high pass.
  *
@@ -357,9 +297,15 @@ struct Biquad {
  * order 4, passband ripple 0.5 dB, stopband attenuation 44 dB. f3 is the
  * stopband edge, so it is 44 dB down (4 dB of margin over the 40 dB
  * requirement) while 2 f3 stays within 0.1 dB of unity. The prototype is
- * fixed, so only the bilinear
- * transform with prewarping at f3 is evaluated at design time. Response and
- * pole stability were verified numerically at 44.1, 48 and 96 kHz.
+ * fixed, so only the bilinear transform with prewarping at f3 is evaluated at
+ * design time. Response and pole stability were verified numerically at 44.1,
+ * 48 and 96 kHz.
+ *
+ * Topology: each analogue section is realised with a TPT state variable filter
+ * instead of a direct form biquad. Both give the same magnitude response (they
+ * agree to 0.00 dB at f3 = 100 and 220 Hz), but the TPT state survives a
+ * re-design: the direct form version injected a 6 dB burst into the harmonic
+ * arm whenever Freq changed, and the loop saturated at the output ceiling.
  */
 class ResidualHighPass {
 public:
@@ -373,19 +319,17 @@ public:
         if (!isFinite(sampleRate) || sampleRate < 1000.0)
             sampleRate = 48000.0;
         const double edge = clampDouble(stopbandEdgeHz, 10.0, sampleRate * 0.4);
-        const double tangent = std::tan(kPi * edge / sampleRate);
-        const double gamma = (tangent > 1.0e-9) ? kAnalogStopbandEdge / tangent : 0.0;
 
-        designSection(sections_[0], gamma, 0.23151977206869037,
+        designSection(sections_[0], sampleRate, edge, 0.23151977206869037,
                       -0.13511821057313461, 0.9608911243018009);
-        designSection(sections_[1], gamma, 0.52383683824910476,
+        designSection(sections_[1], sampleRate, edge, 0.52383683824910476,
                       -1.0464779122398995, 1.1145373761298971);
     }
 
     void reset()
     {
         for (int section = 0; section < kSections; ++section)
-            sections_[section].reset();
+            sections_[section].svf.reset();
     }
 
     double process(double input)
@@ -402,43 +346,62 @@ private:
     /** sqrt(k) of the prototype, split evenly over the two sections. */
     static constexpr double kSectionGain = 0.97162795157710613;
 
-    static void designSection(Biquad& section, double gamma, double zeroRad, double poleReal,
-                              double poleImag)
+    /**
+     * One elliptic section: H(s) = (s^2 + e) / (s^2 + b s + c) = HP + (e/c) LP.
+     *
+     * The TPT core is tuned to sqrt(c) with Q = sqrt(c)/b, so the analogue
+     * frequency of the section maps through the same prewarped bilinear
+     * transform as the prototype. Its integrator states stay meaningful when
+     * the cut-off moves, which is what keeps a Freq change free of the burst a
+     * direct form biquad produced when its coefficients were rewritten.
+     */
+    struct Section {
+        Svf svf;
+        double lowWeight = 0.0;
+
+        double process(double input)
+        {
+            const double v3 = input - svf.ic2;
+            const double v1 = svf.a1 * svf.ic1 + svf.a2 * v3;
+            const double v2 = svf.ic2 + svf.a2 * svf.ic1 + svf.a3 * v3;
+            svf.ic1 = 2.0 * v1 - svf.ic1;
+            svf.ic2 = 2.0 * v2 - svf.ic2;
+
+            if (!isFinite(v1) || !isFinite(v2) || !isFinite(svf.ic1) || !isFinite(svf.ic2)) {
+                svf.reset();
+                return 0.0;
+            }
+
+            svf.ic1 = flushDenormal(svf.ic1);
+            svf.ic2 = flushDenormal(svf.ic2);
+
+            const double low = v2;
+            const double high = input - svf.k * v1 - v2;
+            return kSectionGain * (high + lowWeight * low);
+        }
+    };
+
+    static void designSection(Section& section, double sampleRate, double edgeHz, double zeroRad,
+                              double poleReal, double poleImag)
     {
-        const double a = gamma * gamma;
-        const double e = zeroRad * zeroRad;
         const double c = poleReal * poleReal + poleImag * poleImag;
         const double b = -2.0 * poleReal;
-        const double denominator = a + b * gamma + c;
+        const double root = std::sqrt(c);
+        const double tangent = std::tan(kPi * edgeHz / sampleRate);
+        const double g = (tangent > 1.0e-12) ? root * tangent / kAnalogStopbandEdge : 0.0;
+        const double frequency = std::atan(g) * sampleRate / kPi;
 
-        if (!isFinite(denominator) || std::fabs(denominator) < 1.0e-9) {
-            section.b0 = 1.0;
-            section.b1 = 0.0;
-            section.b2 = 0.0;
-            section.a1 = 0.0;
-            section.a2 = 0.0;
-            section.reset();
+        if (!isFinite(frequency) || !isFinite(b) || b <= 1.0e-9) {
+            section.svf.design(sampleRate, edgeHz, kButterworthQ);
+            section.lowWeight = 0.0;
             return;
         }
 
-        section.b0 = kSectionGain * (a + e) / denominator;
-        section.b1 = kSectionGain * 2.0 * (e - a) / denominator;
-        section.b2 = section.b0;
-        section.a1 = 2.0 * (c - a) / denominator;
-        section.a2 = (a - b * gamma + c) / denominator;
-
-        if (!isFinite(section.b0) || !isFinite(section.b1) || !isFinite(section.a1) ||
-            !isFinite(section.a2)) {
-            section.b0 = 1.0;
-            section.b1 = 0.0;
-            section.b2 = 0.0;
-            section.a1 = 0.0;
-            section.a2 = 0.0;
-        }
-        section.reset();
+        section.svf.design(sampleRate, frequency, root / b);
+        section.lowWeight = (zeroRad * zeroRad) / c;
     }
 
-    Biquad sections_[kSections];
+    Section sections_[kSections];
 };
 
 /**

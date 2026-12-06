@@ -22,21 +22,36 @@ constexpr double kHarmonicLowPassMaxHz = 2000.0;
 constexpr double kFeedbackClip = 2.0;
 
 /**
- * Reference coefficient set of the residual curve, published for r = 0.7649
- * (the ratio the default Dynamics value 1.34 maps onto). The rational form
+ * Reference coefficient set of the residual curve. The rational form
  * C(u) = (b0 + b1 u + b2 u^2) / (a0 + a1 u + a2 u^2) with u = y^2 is used
  * directly: C(0) = b0/a0 = 4.61584, C(1) = 1.000002 and C(inf) = b2/a2 =
  * 0.96254. The denominator has no root for u >= 0, so C is finite everywhere.
+ *
+ * The published set carries no ratio of its own in our sources, so it is
+ * anchored where the module actually ships it: the default Dynamics setting.
+ * RR' = 1.34 maps to r = 2 RR' / (2 + RR') = 0.802395, and that is the ratio at
+ * which the curve is exactly the published rational shape. Deriving it from the
+ * default instead of hard coding it keeps the two from drifting apart (an
+ * earlier revision paired this set with r = 0.7649, which no Dynamics value
+ * produces, so the default curve was silently scaled by 0.84 and C(0) measured
+ * 4.039 instead of 4.61584).
  */
 constexpr double kCurveB[3] = {0.02355, 308.54, 4325.46};
 constexpr double kCurveA[3] = {0.005102, 140.19, 4493.82};
-constexpr double kCurveReferenceRatio = 0.7649;
+constexpr double kCurveReferenceRatio =
+    2.0 * static_cast<double>(kDefaultDynamics) / (2.0 + static_cast<double>(kDefaultDynamics));
 
 /** Reference point of the loudness calibration: 80 Hz at -20 dBFS. */
 constexpr double kReferenceToneHz = 80.0;
 constexpr double kCalibrationLevelDb = -20.0;
-constexpr int kCalibrationFrames = 2048;
-constexpr int kCalibrationSettleFrames = kCalibrationFrames / 4;
+/**
+ * The calibration run is specified in time, not in frames: 2048 frames at
+ * 48 kHz. A fixed frame count would measure a shorter window at 96 kHz (the
+ * loop time constants are in milliseconds), so K would include the start-up
+ * transient and the residual came out 3 dB louder at 96 kHz than at 48 kHz.
+ */
+constexpr double kCalibrationSeconds = 2048.0 / 48000.0;
+constexpr double kCalibrationSettleFraction = 0.25;
 
 /** Smoothing time constants, in milliseconds. */
 constexpr double kFaderSmoothingMs = 20.0;
@@ -100,7 +115,13 @@ void Processor::configure(bool enabled, float frequencyHz, float harmonicsGainDb
     enabled_.store(enabled ? 1 : 0, std::memory_order_relaxed);
     frequencyHz_.store(clampValue(frequencyHz, kMinFrequencyHz, kMaxFrequencyHz),
                        std::memory_order_relaxed);
-    harmonicsGainDb_.store(clampValue(harmonicsGainDb, kMinHarmonicsGainDb, kMaxHarmonicsGainDb),
+    // The mute sentinel sits below the control range and must survive the clamp,
+    // otherwise "muted" silently becomes -24 dB and the host tests can no longer
+    // isolate the linear path from the residual arm.
+    harmonicsGainDb_.store(harmonicsGainDb <= kHarmonicsMuteDb
+                               ? kHarmonicsMuteDb
+                               : clampValue(harmonicsGainDb, kMinHarmonicsGainDb,
+                                            kMaxHarmonicsGainDb),
                            std::memory_order_relaxed);
     decay_.store(clampValue(decay, kMinDecay, kMaxDecay), std::memory_order_relaxed);
     dynamics_.store(clampValue(dynamics, kMinDynamics, kMaxDynamics), std::memory_order_relaxed);
@@ -120,8 +141,10 @@ void Processor::updateDspState(float sampleRate, int channels, unsigned int revi
     parameters_.enabled = enabled_.load(std::memory_order_relaxed) != 0;
     parameters_.frequencyHz = clampValue(frequencyHz_.load(std::memory_order_relaxed),
                                          kMinFrequencyHz, kMaxFrequencyHz);
-    parameters_.harmonicsGainDb = clampValue(harmonicsGainDb_.load(std::memory_order_relaxed),
-                                             kMinHarmonicsGainDb, kMaxHarmonicsGainDb);
+    const float requestedHarmonics = harmonicsGainDb_.load(std::memory_order_relaxed);
+    parameters_.harmonicsGainDb = requestedHarmonics <= kHarmonicsMuteDb
+        ? kHarmonicsMuteDb
+        : clampValue(requestedHarmonics, kMinHarmonicsGainDb, kMaxHarmonicsGainDb);
     parameters_.decay = clampValue(decay_.load(std::memory_order_relaxed), kMinDecay, kMaxDecay);
     parameters_.dynamics = clampValue(dynamics_.load(std::memory_order_relaxed), kMinDynamics,
                                       kMaxDynamics);
@@ -261,7 +284,13 @@ void Processor::recomputeCalibration()
     double feedback = 0.0;
     double sum = 0.0;
 
-    for (int frame = 0; frame < kCalibrationFrames; ++frame) {
+    const int calibrationFrames = static_cast<int>(dsp::clampDouble(
+        sr * kCalibrationSeconds, 256.0, 262144.0));
+    const int settleFrames = static_cast<int>(
+        dsp::clampDouble(calibrationFrames * kCalibrationSettleFraction, 64.0,
+                         calibrationFrames * 0.5));
+
+    for (int frame = 0; frame < calibrationFrames; ++frame) {
         const double input = amplitude * std::sin(phase);
         phase += omega;
         if (phase > 2.0 * dsp::kPi)
@@ -281,11 +310,11 @@ void Processor::recomputeCalibration()
                                     -kFeedbackClip, kFeedbackClip);
 
         const double arm = harmonicFilter.processLow(curve * residual);
-        if (frame >= kCalibrationSettleFrames && dsp::isFinite(arm))
+        if (frame >= settleFrames && dsp::isFinite(arm))
             sum += arm * arm;
     }
 
-    const int measuredFrames = kCalibrationFrames - kCalibrationSettleFrames;
+    const int measuredFrames = calibrationFrames - settleFrames;
     const double rms = std::sqrt(sum / static_cast<double>(measuredFrames));
     const double referenceRms = amplitude / std::sqrt(2.0);
 

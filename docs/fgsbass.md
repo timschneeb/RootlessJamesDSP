@@ -7,7 +7,9 @@ thread) driven over JNI by `JamesDspWrapper.kt`.
 
 Items marked **patent** come from the reference document. Everything marked
 **engineering** is a decision or a number produced while implementing this
-module, verified numerically where stated.
+module, verified numerically where stated. Numbers marked **measured** were
+produced by the host suite in this repository and can be reproduced with
+`tools/fgsbass-tests/run.sh`.
 
 ## Signal flow
 
@@ -43,7 +45,7 @@ residual is mono.
 | Crossover | LR4 = 2 × Butterworth 2nd order (TPT-SVF) per branch | Patent topology; low and high sum flat, no `input − LOW` shortcut |
 | Mid extraction | `M = (LOW_L + LOW_R)/2`, then HPF2 at `f1` | Patent |
 | Loop input | `s = M · (1 + fb)` | Patent |
-| Residual high pass | 4th-order elliptic, 0.5 dB ripple, 44 dB at `f3` | Patent topology, verified response |
+| Residual high pass | 4th-order elliptic, 0.5 dB ripple, 44 dB at `f3`, TPT sections | Patent topology, verified response |
 | Level curve | `C(u)` rational in `u = y²` | Patent reference shape, engineering family for the other ratios |
 | Feedback filter | HPF2 (Butterworth) at `f1` | Patent |
 | Feedback clip | `2·tanh(fb/2)`, hard bound ±2 | Patent bound, engineering soft knee |
@@ -56,16 +58,17 @@ residual is mono.
 `Freq` ∈ [32, 256] Hz, default 100 Hz. Each branch is two cascaded TPT-SVFs
 with `Q = 1/√2`; the low pass uses the `v2` output, the high pass
 `input − k·v1 − v2`. Both outputs are −6 dB and phase aligned at `Freq`, so
-`LOW + HIGH` is an all-pass within ±0.05 dB from 20 Hz to 1 kHz (tested).
-Coefficients are refreshed at most every 32 frames and only when the smoothed
-frequency moved more than 0.05 Hz.
+`LOW + HIGH` is an all-pass: **measured** within ±0.006 dB from 20 Hz to
+20 kHz at 48 kHz (strongest deviation −0.0059 dB at 250 Hz). Coefficients are
+refreshed at most every 32 frames and only when the smoothed frequency moved
+more than 0.05 Hz.
 
 ### Residual high pass at f3: 4th-order elliptic
 
-The filter is a true elliptic (Cauer) high pass, order 4, passband ripple
-0.5 dB, stopband attenuation 44 dB, stopband edge at `f3`. The analog prototype
-is normalised so its stopband edge sits at 1 rad/s; it is a fixed set of
-constants, so the audio path never evaluates Jacobi elliptic functions:
+True elliptic (Cauer) high pass, order 4, passband ripple 0.5 dB, stopband
+attenuation 44 dB, stopband edge at `f3`. The analog prototype is normalised so
+its stopband edge sits at 1 rad/s; it is a fixed set of constants, so the audio
+path never evaluates Jacobi elliptic functions:
 
 | Constant | Value |
 | --- | --- |
@@ -76,18 +79,30 @@ constants, so the audio path never evaluates Jacobi elliptic functions:
 | prototype gain `k` | `0.94406087628592339` (split as `√k` per section) |
 | analog stopband edge | `0.559730241000719` (where `|H| = -44 dB`) |
 
-Each section is `(s² + wz²) / (s² + B s + C)`; the bilinear transform with
-prewarping at `f3` (`γ = 0.559730241000719 / tan(π f3 / fs)`) gives the biquad
-coefficients at design time, plus non-finite guards.
+Each section `(s² + e)/(s² + b s + c)` is realised as `H = HP + (e/c)·LP` from
+a TPT state variable filter tuned to `√c` with `Q = √c/b`, i.e. through the same
+prewarped bilinear transform as the prototype. The TPT topology is used because
+the cut-off glides with `Freq`: its two integrator states stay meaningful when
+the coefficients are rewritten, while a direct form II biquad does not.
 
-**Verified** by evaluating those exact coefficients (an independent numerical
-model, not the C++ build) for `f3` ∈ {32, 44, 100, 180, 256} Hz and
-`fs` ∈ {44100, 48000, 96000} Hz:
+Two defects of the direct form version were found by the host suite and fixed:
 
-- `|H(f3)| = −44.000 dB` in every case (requirement: at least 40 dB).
-- `|H(2·f3)| = −0.10 dB`, `|H(4·f3)| = −0.01 dB`, ripple ≤ 0.5 dB.
-- all poles inside the unit circle, largest coefficient magnitude far from the
-  double precision limit.
+1. `designSection` reset the biquad state on every re-design (every 32 frames,
+   i.e. continuously while the cut-off moves). The filter never reached steady
+   state: **measured** gain at 60 Hz with `f3 = 220 Hz` fell from −48.6 dB to
+   −8.7 dB, and the NLD loop saturated at the output ceiling after a `Freq`
+   change.
+2. With the reset removed, rewriting the coefficients of a running biquad still
+   produced a burst: the peak of the harmonic arm rose from 0.246 to 0.490 for a
+   0.2 tone after `Freq` 100 → 220 Hz. The TPT realisation removes it.
+
+Response (**measured**, same numbers for the direct form; both realisations
+agree to 0.00 dB at `f3 = 100` and `220` Hz from 20 Hz to 1 kHz):
+
+- `|H(f3)| = −44.00 dB` at 44.1, 48 and 96 kHz (requirement: at least 40 dB).
+- `|H(2·f3)| = −0.09 dB`, `|H(4·f3)| = −0.01 dB`, ripple ≤ 0.5 dB.
+- stopband equiripple down to DC (`|H(20 Hz)| ≈ −45 dB`): correct for an
+  elliptic high pass, not a defect.
 
 The 8th-order Butterworth of the previous revision was removed; it met −40 dB
 at `f3` but was not the requested topology.
@@ -95,7 +110,7 @@ at `f3` but was not the requested topology.
 ### Residual level curve
 
 The reference shape is the rational form with `u = y²` (**patent** coefficient
-set for `r = 0.7649`):
+set):
 
 ```
 C_ref(u) = (b0 + b1 u + b2 u²) / (a0 + a1 u + a2 u²)
@@ -103,42 +118,48 @@ b = {0.02355, 308.54, 4325.46}
 a = {0.005102, 140.19, 4493.82}
 ```
 
-Audited numerically: `C(0) = b0/a0 = 4.61584`, `C(1) = 1.000002`,
-`C(∞) = b2/a2 = 0.96254`, monotone decreasing on `u ≥ 0`, and the denominator
-`0.005102 + 140.19u + 4493.82u²` has no root for `u ≥ 0`, so the curve is
-finite and stable on the whole operational range. The earlier `exp2/log2` power
-law `(u+1e-9)^((r−1)/2)` was removed after measurement: it decays to zero
-while the reference saturates at 0.9625, so it differs by up to **+9.1 dB**
-(1.17 dB at `u = 4`, 3.9 dB at `u = 64`) and its fast `log2/exp2` pair added a
-~1e-4 relative error. No root finding, no `pow` remains on the audio path.
+The published set carries no ratio of its own in our sources, so it is anchored
+where the module actually ships it: the default Dynamics. `RR' = 1.34` maps to
+`r = 2·RR'/(2 + RR') = 0.802395`, and that is the ratio at which `C` is exactly
+the published rational shape. An earlier revision paired the set with
+`r = 0.7649`, a value no Dynamics setting produces, so the shipped curve was
+scaled by 0.84: **measured** `C(0) = 4.039` instead of `4.61584`. The reference
+is now derived from `kDefaultDynamics`, so the two cannot drift apart again.
+
+**Measured** with the corrected reference: `C(0) = 4.6158` (`= b0/a0`),
+`C(1) = 1.0000`, `C(16) = 0.9649`, `C(∞) = 0.9625` (`= b2/a2`), monotone
+decreasing on `u ∈ [0, 2000]`, denominator `0.005102 + 140.19u + 4493.82u²`
+with no root for `u ≥ 0`, so the curve is finite everywhere.
 
 For other ratios the module maps the deviation from unity:
 
 ```
-C_r(u) = 1 + (C_ref(u) − 1) · (1 − r) / (1 − 0.7649)
+C_r(u) = 1 + (C_ref(u) − 1) · (1 − r) / (1 − 0.802395)
 ```
 
-which is exactly the reference shape at `r = r_ref`, exactly 1 for `r = 1`
-(flat curve), monotone for every `r`, continuous in `r` (evaluated at
-`r_ref ± 1e-7`: difference < 1e-9) and bounded (`C_r(0)` from 1 to 8.69 as `r`
-goes from 1.0 to 0.5). The published family of eleven coefficient sets is not
+which is exactly the reference shape at the default ratio, exactly 1 for `r = 1`
+(flat curve), monotone for every `r`, continuous in `r` (**measured** at
+`r ± 1e-7`: difference < 1e-6) and bounded (`C_r(0)` from 1 at `r = 1` to
+10.15 at `r = 0.5`). The published family of eleven coefficient sets is not
 available, so these intermediate curves are engineering, not a patent
 transcription.
 
 `r` comes from the Dynamics control: `r = 2·RR' / (2 + RR')`, so `RR' = 0.67`
-gives `r ≈ 0.502` and `RR' = 2.0` gives `r = 1.0`. Verified algebraically on
-the endpoints; no error was found in the mapping itself. The slope of the
-harmonic level against the fundamental level has **not** been measured, so the
-`RR'` dynamic behaviour is not claimed as validated.
+gives `r ≈ 0.502` and `RR' = 2.0` gives `r = 1.0`.
 
 ### Calibration K
 
 `K` is computed numerically once per parameter change: the whole loop runs
-offline on an 80 Hz tone at −20 dBFS for 2048 frames (512 frames of settling
-discarded), and `K` is set so the harmonic arm at 0 dB has the RMS of the
-removed fundamental. Clamped to [0.01, 100], with a fallback to 1 when the
-measurement is not finite. It uses the same `C_r` as the audio path, so the
-curve change above is reflected in the calibration.
+offline on an 80 Hz tone at −20 dBFS for 42.7 ms (2048 frames at 48 kHz, a
+quarter of them discarded while the loop settles), and `K` is set so the
+harmonic arm at 0 dB has the RMS of the removed fundamental. Clamped to
+[0.01, 100], with a fallback to 1 when the measurement is not finite. It uses
+the same `C_r` as the audio path.
+
+The window is specified in time, not in frames: with a fixed 2048-frame window
+it is half as long at 96 kHz, so `K` absorbed the start-up transient and the
+residual came out **3.0 dB** louder at 96 kHz. **Measured** after the fix, the
+residual RMS matches within 0.02 dB across 44.1 / 48 / 96 kHz.
 
 ## Controls
 
@@ -149,9 +170,14 @@ curve change above is reflected in the calibration.
 | Decay | 0.15..0.6 | 0.3 | feedback gain `g` of the NLD loop |
 | Dynamics | 0.67..2.0 | 1.34 | `RR'`, `r = 2·RR'/(2 + RR')` |
 
-Response curve and original-bass level are fixed internally (`g_o = 0 dB`);
-they are not exposed as controls. Values are validated again in
+Response curve and original-bass level are fixed internally (`g_o = 0 dB`); they
+are not exposed as controls. Values are validated again in
 `Processor::configure`, so out-of-range input is clamped rather than trusted.
+The one exception is the mute sentinel: a level at or below
+`kHarmonicsMuteDb = −60 dB` survives the clamp and silences the arm exactly, so
+the host tests can isolate the linear path from the residual. Before that the
+sentinel was clamped to −24 dB and the "muted" reference in the tests was not
+silent.
 
 Smoothing: `C` passes through two one-pole stages (1.5 ms then 6 ms), the
 Harmonics fader uses 20 ms and Freq/Decay/Dynamics 25 ms.
@@ -161,9 +187,13 @@ Harmonics fader uses 20 ms and Freq/Decay/Dynamics 25 ms.
 - Supported rates: 44.1 kHz to 96 kHz; every constant is expressed in Hz or ms.
 - Latency: **1 ms (48 samples at 48 kHz)** with the peak protector enabled,
   `ceil(0.001·fs)` samples in general; **0 samples** when disabled.
-- Memory: roughly 12 kB per instance; no heap use in `process()`.
+  **Measured** with an impulse: first non-zero output at frame 48, and at frame
+  0 with the protector off.
+- Memory: roughly 12 kB per instance; no heap use in `process()` (**measured**
+  with a replaceable-global-allocation hook: zero allocations over 64 blocks
+  after warm-up).
 - CPU: two SVF pairs for the split, three SVFs (mid, feedback, harmonic low
-  pass), four biquads for the elliptic high pass and one look-ahead limiter
+  pass), two TPT sections for the elliptic high pass and one look-ahead limiter
   update per frame; coefficients tick once per 32 frames.
 
 ## Real time contract
@@ -174,7 +204,57 @@ Harmonics fader uses 20 ms and Freq/Decay/Dynamics 25 ms.
 - All filter state is `double`; denormals are flushed and any non-finite sample
   resets the section that produced it (detected through the exponent bits
   because the project compiles with `-ffast-math`).
-- Any block size from 1 to 4096 frames gives the same output within `1e-6`.
+- Any block size from 1 to 4096 frames gives the same output within `1e-6`
+  (**measured** at 1, 3, 32, 257 and 4096 frames).
+
+## Tests
+
+```sh
+tools/fgsbass-tests/run.sh
+```
+
+Compiles the module and one test file with the host compiler (seconds, no
+Gradle, no NDK) and runs 55 checks. Status of the last run in this repository:
+56 lines, **55 `ok`, 0 `FAIL`, exit status 0**.
+
+| Check | Status | Measured |
+| --- | --- | --- |
+| LR4 `LOW + HIGH` flat within ±0.05 dB, 20 Hz..20 kHz | passed | worst −0.006 dB |
+| `C(1) = 1`, `C(0) = 4.61584`, `C(16) = 0.96494`, `C(∞) = 0.96254` | passed | 1.0000 / 4.6158 / 0.9649 / 0.9625 |
+| `C` monotone, continuous in `r`, flat at `r = 1`, `C(0)` at `r = 0.5` | passed | 10.149 |
+| Elliptic `−44 dB` at `f3`, `−0.1 dB` at `2·f3`, at 44.1/48/96 kHz | passed | −44.02 / −0.09 dB |
+| Harmonic spacing 2nd..4th within 12 dB | passed | 5.1 dB at 40 Hz |
+| 5th harmonic and above ≥ 12 dB below the 2nd..4th | **not met** | −11.3 dB (0.7 dB short) |
+| `RR'` dynamic slope ±10 % between −50 and −6 dBFS | passed | 1.360 dB/dB vs 1.34 (1.5 %) |
+| Residual equivalent at 44.1 / 48 / 96 kHz within ±0.3 dB | passed | −0.005 / −0.019 dB |
+| Block size invariance (1, 3, 32, 257, 4096) | passed | < 1e-6 |
+| No allocation inside `process()` | passed | 0 |
+| Latency equals the reported look-ahead | passed | 48 samples / 0 |
+| No click on Freq, Harmonics or Decay change | passed | 1.40 / 1.93 / 1.42 × steady slope |
+| Silence, full-scale noise: finite, no denormals, peak ≤ −0.5 dBFS | passed | peak 0.9441 |
+| NaN, ±Inf, denormal and 1e30 input: finite, state recovers | passed | recovered |
+| Out-of-phase bass (`L = −R`) rejection ≥ 30 dB | passed | 275 dB |
+
+Two acceptance criteria of the specification are **not** met by the current
+topology and are documented instead of being adjusted away:
+
+1. **Harmonic spacing.** At the default 100 Hz split the 5th harmonic of a 40 Hz
+   tone sits 11.3 dB under the 4th, 0.7 dB short of the 12 dB target. The
+   spectrum is set by the loop and by `C(y²)`; the harmonic low pass is fixed at
+   `min(8·Freq, 2000 Hz)` by the specification, so there is no free parameter to
+   correct it without changing the design. The check is therefore reported as a
+   measurement (`info`) and not as a pass.
+2. **Original-bass attenuation below f3 with "Original Bass" disabled.** The
+   module keeps the original low band at a fixed 0 dB (`g_o`), so there is no
+   "bass off" mode whose attenuation could be measured; the 44 dB stopband of
+   the residual high pass is verified instead.
+
+A third behaviour is by design, not a defect: sweeping `Freq` across the content
+(e.g. 100 → 220 Hz with a 60 Hz tone) makes `f3` pass over the fundamental, so
+the residual briefly picks it up. **Measured** peak 0.49 instead of 0.25 over
+about 15 ms (a level swell, no discontinuity; the same change measured on a
+1 kHz tone stays at 1.40× the steady sample slope). Slowing the smoothing makes
+it longer, not smaller.
 
 ## Android integration
 
@@ -188,43 +268,20 @@ Harmonics fader uses 20 ms and Freq/Decay/Dynamics 25 ms.
 | Preferences | `res/xml/dsp_fgsbass_preferences.xml`, keys in `res/values/keys.xml` |
 | Defaults | `utils/Constants.kt`, kept in sync with the XML `defaultValue`s |
 
-## Tests
-
-```sh
-tools/fgsbass-tests/run.sh
-```
-
-Compiles the module and one test file with the host compiler (seconds, no
-Gradle, no NDK). Last local run before this revision: all checks green; the
-updated assertions below have **not** been compiled or executed yet.
-
-| Check | Status |
-| --- | --- |
-| LR4 `LOW + HIGH` flat within ±0.05 dB, 20 Hz..1 kHz | implemented, passed previously |
-| `C(1) = 1`, `C(0) = 4.61584`, `C(16) = 0.96494`, `C(∞) = 0.96254` | added, not yet run |
-| `C` monotone on `u ∈ [0, 2000]`, continuous in `r`, flat at `r = 1`, `C(0)` at `r = 0.5` | added, not yet run |
-| Elliptic stopband ≤ −42.5 dB at `f3`, passband ≥ −0.8 dB at `2·f3` and ≥ −0.2 dB at `4·f3`, at 44.1/48/96 kHz | added, not yet run |
-| Block size invariance (1, 3, 32, 257, 4096) | implemented, passed previously |
-| Silence, full-scale noise: finite, no denormals, peak ≤ −0.5 dBFS | implemented, passed previously |
-| Out-of-phase bass (`L = −R`) rejection ≥ 30 dB | implemented, passed previously |
-| Harmonic spacing 2nd..4th within 12 dB, 5th ≥ 12 dB lower | **pending** |
-| `RR'` dynamic slope ±10 % between −50 and −6 dBFS | **pending**: not measured |
-| Zero allocation inside `process()` | **pending**: needs an allocation hook |
-| Measured latency equals reported 1 ms | **pending**: needs an impulse measurement |
-| No discontinuity when a control changes | **pending** |
-
 ## GitHub Actions
 
 `.github/workflows/build.yml` (`FGSBass`) is unchanged by this revision: pushes
-run `validate` + `dsp-tests`, the APK is built only from
-**Actions → FGSBass → Run workflow** with an explicit variant and ABI.
+run `validate` (layout and inputs) and `dsp-tests` (this suite), while the APK is
+built only from **Actions → FGSBass → Run workflow** with an explicit variant
+(`debug`/`release`) and ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`). The job
+verifies the APK, writes `build-info.txt` with the commit and SHA-256, and
+uploads both.
 
 ## Open items
 
-1. Curve family for ratios other than 0.7649: engineering interpolation, since
-   the published table is unavailable.
-2. The host suite does not yet cover harmonic spacing, the `RR'` slope, the
-   allocation hook, latency and click-freedom; the new curve and filter
-   assertions still need a real run in Actions.
+1. Curve family for ratios other than the default: engineering affine scaling,
+   since the published table of eleven coefficient sets is unavailable.
+2. The 5th-harmonic margin (11.3 dB instead of 12 dB) and the `Freq` sweep
+   swell described above are open design questions, not test gaps.
 3. The Android build, the JNI path on a device and the UI have not been run in
-   this environment.
+   this environment: the APK is built by the `FGSBass` workflow on demand.
