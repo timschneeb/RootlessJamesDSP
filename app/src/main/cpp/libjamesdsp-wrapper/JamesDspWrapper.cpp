@@ -4,6 +4,9 @@
 #include <Log.h>
 
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <new>
 #include <string>
 #include <jni.h>
 
@@ -145,19 +148,31 @@ void applyFgsBassInt(fgsbass::Processor* processor, jint* samples, int frames)
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *env, jobject obj, jobject callback)
 {
-    auto* self = new JamesDspWrapper();
+    auto* self = new (std::nothrow) JamesDspWrapper();
+    if (self == nullptr)
+    {
+        LOGE("JamesDspWrapper::ctor: Failed to allocate wrapper object");
+        return 0;
+    }
+
     self->callbackInterface = env->NewGlobalRef(callback);
     self->env = env;
+    if (self->callbackInterface == nullptr)
+    {
+        LOGE("JamesDspWrapper::ctor: Failed to create callback global reference");
+        delete self;
+        return 0;
+    }
 
-    auto* _dsp = (JamesDSPLib*)malloc(sizeof(JamesDSPLib));
-    memset(_dsp, 0, sizeof(JamesDSPLib));
-
-    if(!_dsp)
+    auto* _dsp = static_cast<JamesDSPLib*>(malloc(sizeof(JamesDSPLib)));
+    if (_dsp == nullptr)
     {
         LOGE("JamesDspWrapper::ctor: Failed to allocate memory for libjamesdsp class object");
+        env->DeleteGlobalRef(self->callbackInterface);
         delete self;
-        return 1;
+        return 0;
     }
+    memset(_dsp, 0, sizeof(JamesDSPLib));
 
     JamesDSPGlobalMemoryAllocation();
     JamesDSPInit(_dsp, 128, 48000);
@@ -168,14 +183,26 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
                     "Cannot run safely in multi-threaded environment.");
         JamesDSPFree(_dsp);
         JamesDSPGlobalMemoryDeallocation();
+        env->DeleteGlobalRef(self->callbackInterface);
         delete self;
-        return 2;
+        return 0;
     }
 
     self->dsp = _dsp;
 
     // FGSBass starts bypassed; the engine pushes the preference state after init.
-    self->fgsbass = new fgsbass::Processor();
+    self->fgsbass = new (std::nothrow) fgsbass::Processor();
+    if (self->fgsbass == nullptr)
+    {
+        LOGE("JamesDspWrapper::ctor: Failed to allocate FGSBass processor");
+        JamesDSPFree(_dsp);
+        free(_dsp);
+        self->dsp = nullptr;
+        JamesDSPGlobalMemoryDeallocation();
+        env->DeleteGlobalRef(self->callbackInterface);
+        delete self;
+        return 0;
+    }
     self->fgsbass->setSampleRate(48000.0f);
     self->fgsbass->configure(false, fgsbass::kDefaultFrequencyHz, fgsbass::kDefaultHarmonicsGainDb,
                              fgsbass::kDefaultDecay, fgsbass::kDefaultDynamics, true);
