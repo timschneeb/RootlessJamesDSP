@@ -2,6 +2,7 @@
 <resources>
     <declare-styleable name="MaterialSeekbarPreference">
         <attr name="seekBarIncrement" />
+        <attr name="stepSize" format="float" />
         <attr name="showSeekBarValue" />
         <attr name="updatesContinuously" />
         <attr name="seekBarStyle" format="reference" />
