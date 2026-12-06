@@ -2,7 +2,8 @@ name: FGSBass
 
 # The APK is never built automatically: it runs only from the Actions tab
 # (workflow_dispatch) with an explicit variant and ABI. Pushes touching the DSP
-# module only run the host unit tests, which take seconds.
+# module, its Android integration or the tests only run the lightweight checks:
+# repository validation plus the host unit tests, which take seconds.
 on:
   workflow_dispatch:
     inputs:
@@ -24,17 +25,79 @@ on:
   push:
     paths:
       - 'app/src/main/cpp/libjamesdsp-wrapper/fgsbass/**'
+      - 'app/src/main/cpp/libjamesdsp-wrapper/JamesDspWrapper.*'
+      - 'app/src/main/cpp/libjamesdsp-wrapper/CMakeLists.txt'
+      - 'app/src/main/java/me/timschneeberger/rootlessjamesdsp/interop/**'
+      - 'app/src/main/java/me/timschneeberger/rootlessjamesdsp/utils/Constants.kt'
+      - 'app/src/main/res/xml/dsp_fgsbass_preferences.xml'
+      - 'app/src/main/res/values/keys.xml'
+      - 'app/src/main/res/values/strings.xml'
+      - 'app/src/main/res/values/arrays.xml'
       - 'tools/fgsbass-tests/**'
       - '.github/workflows/build.yml'
+
+# Read-only: the workflow only checks out code and uploads artifacts.
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  DSP_MODULE: app/src/main/cpp/libjamesdsp-wrapper/fgsbass
+
 jobs:
+  validate:
+    name: Validate sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check the project layout
+        run: |
+          set -eu
+          missing=0
+          for path in \
+            "$DSP_MODULE/FgsBassConfig.h" \
+            "$DSP_MODULE/FgsBassFilters.h" \
+            "$DSP_MODULE/FgsBassProcessor.h" \
+            "$DSP_MODULE/FgsBassProcessor.cpp" \
+            "app/src/main/cpp/libjamesdsp-wrapper/JamesDspWrapper.cpp" \
+            "app/src/main/cpp/libjamesdsp-wrapper/CMakeLists.txt" \
+            "app/src/main/res/xml/dsp_fgsbass_preferences.xml" \
+            "tools/fgsbass-tests/run.sh" \
+            "./gradlew"; do
+            if [ ! -e "$path" ]; then
+              echo "::error file=$path::required file is missing"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Check the manual build inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VARIANT: ${{ inputs.variant }}
+          ABI: ${{ inputs.abi }}
+        run: |
+          set -eu
+          case "$VARIANT" in
+            debug|release) ;;
+            *) echo "::error::unsupported variant '$VARIANT' (expected debug or release)"; exit 1 ;;
+          esac
+          case "$ABI" in
+            arm64-v8a|armeabi-v7a|x86_64) ;;
+            *) echo "::error::unsupported ABI '$ABI'"; exit 1 ;;
+          esac
+          echo "Building $VARIANT for $ABI"
+
   dsp-tests:
     name: Host DSP tests
-    if: github.event_name == 'push'
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -47,6 +110,7 @@ jobs:
 
   apk:
     name: Build ${{ inputs.variant }} APK (${{ inputs.abi }})
+    needs: [validate, dsp-tests]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -119,10 +183,52 @@ jobs:
               print(f"::error::You must fix the issue: {esc(body[:1500])}")
           PY
 
+      - name: Upload Gradle log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log-${{ inputs.variant }}-${{ inputs.abi }}
+          path: gradle-build.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Verify the APK
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.variant }}
+          ABI: ${{ inputs.abi }}
+        run: |
+          set -eu
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/rootlessFull/"${VARIANT}"/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::Gradle finished without producing an APK under app/build/outputs/apk/rootlessFull/${VARIANT}"
+            exit 1
+          fi
+
+          {
+            echo "FGSBass APK build"
+            echo "commit: $(git rev-parse HEAD)"
+            echo "commit_short: $(git rev-parse --short HEAD)"
+            echo "ref: ${GITHUB_REF}"
+            echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "variant: ${VARIANT}"
+            echo "abi: ${ABI}"
+            echo "built_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            for apk in "${apks[@]}"; do
+              echo "apk: ${apk}"
+              echo "size_bytes: $(stat -c '%s' "${apk}")"
+              echo "sha256: $(sha256sum "${apk}" | cut -d' ' -f1)"
+            done
+          } | tee build-info.txt
+          cat build-info.txt >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: JamesDSP-FGSBass-${{ inputs.variant }}-${{ inputs.abi }}
-          path: app/build/outputs/apk/rootlessFull/${{ inputs.variant }}/*.apk
+          path: |
+            app/build/outputs/apk/rootlessFull/${{ inputs.variant }}/*.apk
+            build-info.txt
           retention-days: 7
           if-no-files-found: error
