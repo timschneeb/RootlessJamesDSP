@@ -268,12 +268,20 @@ jobs:
         run: |
           set -eu
 
-          shopt -s nullglob
+          # AGP may place multi-flavor APKs in nested or combined-flavor
+          # directories. Collect the outputs instead of assuming one layout.
+          rm -rf dist
+          mkdir -p dist
+          while IFS= read -r -d '' apk; do
+            cp "$apk" dist/
+          done < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
 
-          apks=(app/build/outputs/apk/rootlessFull/"${VARIANT}"/*.apk)
+          shopt -s nullglob
+          apks=(dist/*.apk)
 
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "::error::No APK generated"
+            echo "::error::Gradle completed but no APK was found under app/build/outputs/apk"
+            find app/build/outputs -maxdepth 5 -type f -print || true
             exit 1
           fi
 
@@ -302,7 +310,7 @@ jobs:
         with:
           name: JamesDSP-FGSBass-${{ inputs.variant || 'debug' }}-${{ inputs.abi || 'arm64-v8a' }}
           path: |
-            app/build/outputs/apk/rootlessFull/${{ inputs.variant || 'debug' }}/*.apk
+            dist/*.apk
             build-info.txt
           retention-days: 7
           if-no-files-found: error
