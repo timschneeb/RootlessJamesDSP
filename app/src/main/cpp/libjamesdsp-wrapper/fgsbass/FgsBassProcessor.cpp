@@ -22,10 +22,15 @@ constexpr double kHarmonicLowPassMaxHz = 2000.0;
 constexpr double kFeedbackClip = 2.0;
 
 /**
- * C(0) of the reference curve: b0 / a0 of the published coefficient set for
- * r = 0.7649 (b0 = 0.02355287194791, a0 = 0.00510207976355).
+ * Reference coefficient set of the residual curve, published for r = 0.7649
+ * (the ratio the default Dynamics value 1.34 maps onto). The rational form
+ * C(u) = (b0 + b1 u + b2 u^2) / (a0 + a1 u + a2 u^2) with u = y^2 is used
+ * directly: C(0) = b0/a0 = 4.61584, C(1) = 1.000002 and C(inf) = b2/a2 =
+ * 0.96254. The denominator has no root for u >= 0, so C is finite everywhere.
  */
-constexpr double kCurveSaturation = 0.02355287194791 / 0.00510207976355;
+constexpr double kCurveB[3] = {0.02355, 308.54, 4325.46};
+constexpr double kCurveA[3] = {0.005102, 140.19, 4493.82};
+constexpr double kCurveReferenceRatio = 0.7649;
 
 /** Reference point of the loudness calibration: 80 Hz at -20 dBFS. */
 constexpr double kReferenceToneHz = 80.0;
@@ -45,49 +50,32 @@ constexpr double kOutputSafetyLimit = 4.0;
 /** Coefficient refresh deadband, in hertz. */
 constexpr double kFrequencyDeadbandHz = 0.05;
 
-inline double fastLog2(double value)
+/** Reference residual curve C(u) for r = 0.7649. */
+inline double referenceCurveShape(double power)
 {
-    std::uint64_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
+    const double u = (power > 0.0) ? power : 0.0;
+    const double numerator = kCurveB[0] + u * (kCurveB[1] + u * kCurveB[2]);
+    const double denominator = kCurveA[0] + u * (kCurveA[1] + u * kCurveA[2]);
 
-    const int exponent = static_cast<int>((bits >> 52) & 0x7ffu) - 1023;
-    bits = (bits & 0x000fffffffffffffull) | 0x3ff0000000000000ull;
+    if (!dsp::isFinite(numerator) || !dsp::isFinite(denominator) || denominator <= 1.0e-12)
+        return 1.0;
 
-    double mantissa = 0.0;
-    std::memcpy(&mantissa, &bits, sizeof(mantissa)); // [1, 2)
-
-    const double y = (mantissa - 1.0) / (mantissa + 1.0);
-    const double y2 = y * y;
-    // 2/ln(2) * (y + y^3/3 + y^5/5), error < 1e-4 for y in [-1/3, 1/3].
-    const double mantissaLog = 2.8853900817779268 * y * (1.0 + y2 * (0.3333333333333333 +
-                                                                     y2 * 0.2));
-    return static_cast<double>(exponent) + mantissaLog;
+    return numerator / denominator;
 }
 
-inline double fastExp2(double value)
+/**
+ * C_r(u) = 1 + (C_ref(u) - 1) * (1 - r) / (1 - r_ref).
+ *
+ * Exactly the reference shape at r_ref, exactly unity for r = 1, continuous in
+ * r and monotone because it is an affine map of a monotone shape. The family
+ * for other ratios is engineering, not a published coefficient set; see
+ * docs/fgsbass.md.
+ */
+inline double scaledCurve(double power, double expansionRatio)
 {
-    const double shifted = dsp::clampDouble(value, -60.0, 60.0) + 1023.0;
-    const double floored = std::floor(shifted);
-    const double fraction = shifted - floored;
-
-    const std::uint64_t exponentBits = static_cast<std::uint64_t>(floored) << 52;
-    double scale = 1.0;
-    std::memcpy(&scale, &exponentBits, sizeof(scale));
-
-    // 2^f for f in [0, 1), Taylor series of exp(f ln 2) up to f^4.
-    const double poly = 1.0 + fraction * (0.6931471805599453 +
-                                          fraction * (0.2402265069591007 +
-                                                      fraction * (0.0555041086648216 +
-                                                                  fraction * 0.0096181291076285)));
-    return scale * poly;
-}
-
-/** C(u) before the two-pole smoothing, with the fast pow approximation. */
-inline double rawGainCurve(double power, double exponent)
-{
-    const double u = (power > 0.0 ? power : 0.0) + 1.0e-9;
-    const double value = fastExp2(exponent * fastLog2(u));
-    return value < kCurveSaturation ? value : kCurveSaturation;
+    const double shape = referenceCurveShape(power);
+    const double scale = (1.0 - expansionRatio) / (1.0 - kCurveReferenceRatio);
+    return 1.0 + (shape - 1.0) * scale;
 }
 
 } // namespace
@@ -95,7 +83,7 @@ inline double rawGainCurve(double power, double exponent)
 double Processor::gainCurve(double residualPower, double expansionRatio)
 {
     const double ratio = dsp::clampDouble(expansionRatio, 0.5, 1.0);
-    return rawGainCurve(residualPower, (ratio - 1.0) * 0.5);
+    return scaledCurve(residualPower, ratio);
 }
 
 void Processor::setSampleRate(float sampleRate)
@@ -251,8 +239,7 @@ void Processor::recomputeCalibration()
     const double midHz = std::fmax(kMidHighPassMinHz, frequency * kMidHighPassRatio);
     const double harmonicHz = std::fmin(kHarmonicLowPassRatio * frequency,
                                         kHarmonicLowPassMaxHz);
-    const double exponent = (static_cast<double>(expansionRatioFromDynamics(
-                                 parameters_.dynamics)) - 1.0) * 0.5;
+    const double curveRatio = static_cast<double>(expansionRatioFromDynamics(parameters_.dynamics));
     const double decay = static_cast<double>(parameters_.decay);
 
     dsp::Lr4Split split;
@@ -287,7 +274,7 @@ void Processor::recomputeCalibration()
         const double mid = midFilter.processHigh(low);
         const double loopInput = mid * (1.0 + feedback);
         const double residual = residualFilter.process(loopInput);
-        const double curve = rawGainCurve(residual * residual, exponent);
+        const double curve = scaledCurve(residual * residual, curveRatio);
 
         const double feedbackTarget = curve * decay * feedbackFilter.processHigh(loopInput);
         feedback = dsp::clampDouble(kFeedbackClip * std::tanh(feedbackTarget / kFeedbackClip),
@@ -320,7 +307,6 @@ void Processor::processFrame(float* frame, int channels)
     const double decay = decaySmoother_.next(static_cast<double>(parameters_.decay));
     const double dynamics = dynamicsSmoother_.next(static_cast<double>(parameters_.dynamics));
     const double expansionRatio = 2.0 * dynamics / (2.0 + dynamics);
-    const double exponent = (expansionRatio - 1.0) * 0.5;
 
     double low[kMaxChannels] = {0.0, 0.0};
     double high[kMaxChannels] = {0.0, 0.0};
@@ -337,7 +323,7 @@ void Processor::processFrame(float* frame, int channels)
     const double loopInput = mid * (1.0 + feedbackSample_);
     const double residual = residualHighPass_.process(loopInput);
 
-    const double curve = rawGainCurve(residual * residual, exponent);
+    const double curve = scaledCurve(residual * residual, expansionRatio);
     const double curveFast = curveSmootherFast_.next(curve);
     const double smoothedCurve = curveSmootherSlow_.next(curveFast);
 

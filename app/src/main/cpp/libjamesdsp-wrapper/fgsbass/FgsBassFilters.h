@@ -18,11 +18,12 @@
  * 4th-order split is two cascaded Butterworth sections per branch, the only
  * topology whose low and high outputs sum flat.
  *
- * The residual high pass at f3 is an 8th-order Butterworth high pass placed so
- * that f3 lands 40 dB down the stopband (cutoff = f3 * 10^(-1/4)). It replaces
- * the elliptic prototype of the specification on purpose: it meets the same
- * -40 dB requirement at f3, has no passband ripple and avoids the Jacobi
- * elliptic function machinery, see docs/fgsbass.md.
+ * The residual high pass at f3 is a real 4th-order elliptic (Cauer) high pass,
+ * 0.5 dB passband ripple, 44 dB stopband attenuation at f3. Its analog
+ * prototype is a set of constants (two transmission zeros and two pole pairs);
+ * the bilinear transform with prewarping at f3 runs at design time, so no
+ * Jacobi elliptic function is evaluated on the audio thread. See
+ * docs/fgsbass.md for the verification of the response.
  */
 
 #ifndef FGSBASS_FILTERS_H
@@ -350,49 +351,94 @@ struct Biquad {
 };
 
 /**
- * Residual high pass of the NLD loop.
+ * Residual high pass of the NLD loop: 4th-order elliptic high pass.
  *
- * 8th-order Butterworth high pass whose -3 dB cutoff sits at
- * f3 * 10^(As / (20 N)) = f3 * 10^(1/4), which puts the requested edge exactly
- * 40 dB down the monotone stopband while keeping 2 f3 within 0.6 dB.
+ * Analog prototype (normalised so that its stopband edge sits at 1 rad/s):
+ * order 4, passband ripple 0.5 dB, stopband attenuation 44 dB. f3 is the
+ * stopband edge, so it is 44 dB down (4 dB of margin over the 40 dB
+ * requirement) while 2 f3 stays within 0.1 dB of unity. The prototype is
+ * fixed, so only the bilinear
+ * transform with prewarping at f3 is evaluated at design time. Response and
+ * pole stability were verified numerically at 44.1, 48 and 96 kHz.
  */
 class ResidualHighPass {
 public:
-    static constexpr int kOrder = 8;
-    static constexpr double kStopbandAttenuationDb = 40.0;
+    static constexpr int kOrder = 4;
+    static constexpr int kSections = kOrder / 2;
+    static constexpr double kStopbandAttenuationDb = 44.0;
+    static constexpr double kPassbandRippleDb = 0.5;
 
     void design(double sampleRate, double stopbandEdgeHz)
     {
         if (!isFinite(sampleRate) || sampleRate < 1000.0)
             sampleRate = 48000.0;
         const double edge = clampDouble(stopbandEdgeHz, 10.0, sampleRate * 0.4);
-        const double cutoff = edge * kCutoffRatio;
+        const double tangent = std::tan(kPi * edge / sampleRate);
+        const double gamma = (tangent > 1.0e-9) ? kAnalogStopbandEdge / tangent : 0.0;
 
-        constexpr double kQ[kOrder / 2] = {0.5097955791041592, 0.6013448869350453,
-                                           0.8999762231364156, 2.5629154477415055};
-
-        for (int section = 0; section < kOrder / 2; ++section)
-            sections_[section].designHighPass(sampleRate, cutoff, kQ[section]);
+        designSection(sections_[0], gamma, 0.23151977206869037,
+                      -0.13511821057313461, 0.9608911243018009);
+        designSection(sections_[1], gamma, 0.52383683824910476,
+                      -1.0464779122398995, 1.1145373761298971);
     }
 
     void reset()
     {
-        for (int section = 0; section < kOrder / 2; ++section)
+        for (int section = 0; section < kSections; ++section)
             sections_[section].reset();
     }
 
     double process(double input)
     {
         double value = input;
-        for (int section = 0; section < kOrder / 2; ++section)
+        for (int section = 0; section < kSections; ++section)
             value = sections_[section].process(value);
         return sanitize(value, 8.0);
     }
 
 private:
-    /** 10^(+40 dB / (20 * 8)) = 10^(1/4): cutoff above f3 so f3 is 40 dB down. */
-    static constexpr double kCutoffRatio = 1.7782794100389228;
-    Biquad sections_[kOrder / 2];
+    /** Analog stopband edge of the prototype, where |H| = -44 dB. */
+    static constexpr double kAnalogStopbandEdge = 0.559730241000719;
+    /** sqrt(k) of the prototype, split evenly over the two sections. */
+    static constexpr double kSectionGain = 0.97162795157710613;
+
+    static void designSection(Biquad& section, double gamma, double zeroRad, double poleReal,
+                              double poleImag)
+    {
+        const double a = gamma * gamma;
+        const double e = zeroRad * zeroRad;
+        const double c = poleReal * poleReal + poleImag * poleImag;
+        const double b = -2.0 * poleReal;
+        const double denominator = a + b * gamma + c;
+
+        if (!isFinite(denominator) || std::fabs(denominator) < 1.0e-9) {
+            section.b0 = 1.0;
+            section.b1 = 0.0;
+            section.b2 = 0.0;
+            section.a1 = 0.0;
+            section.a2 = 0.0;
+            section.reset();
+            return;
+        }
+
+        section.b0 = kSectionGain * (a + e) / denominator;
+        section.b1 = kSectionGain * 2.0 * (e - a) / denominator;
+        section.b2 = section.b0;
+        section.a1 = 2.0 * (c - a) / denominator;
+        section.a2 = (a - b * gamma + c) / denominator;
+
+        if (!isFinite(section.b0) || !isFinite(section.b1) || !isFinite(section.a1) ||
+            !isFinite(section.a2)) {
+            section.b0 = 1.0;
+            section.b1 = 0.0;
+            section.b2 = 0.0;
+            section.a1 = 0.0;
+            section.a2 = 0.0;
+        }
+        section.reset();
+    }
+
+    Biquad sections_[kSections];
 };
 
 /**

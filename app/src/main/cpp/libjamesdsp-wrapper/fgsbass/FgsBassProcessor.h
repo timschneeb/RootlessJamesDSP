@@ -9,7 +9,7 @@
  *   M      = HPF2(M, f1 = max(20 Hz, Freq / 3))
  *
  *   s[n]   = M[n] * (1 + fb[n-1])
- *   y[n]   = HPFelliptic4(s[n], f3 = Freq)          (stopband -40 dB)
+ *   y[n]   = HPFelliptic4(s[n], f3 = Freq)          (stopband -44 dB)
  *   C[n]   = curve(y[n]^2)                          (r = 2 RR' / (2 + RR'))
  *   fb[n]  = clip(C[n] * g * HPF2(s[n], f1), +/-2)  (soft clip)
  *   arm[n] = C[n] * y[n] -> LPF2(min(8 Freq, 2 kHz))
@@ -79,9 +79,10 @@ public:
     /**
      * Residual level curve C(u) with u = y^2, for the given expansion ratio r.
      *
-     * C(u) = min(C(0), (u + 1e-9)^((r - 1) / 2)), so C(0) = b0/a0 of the
-     * reference table (4.6163) and C(1) = 1 for every r, which are the two
-     * anchors required by the specification. Exposed for the host tests.
+     * For r = r_ref = 0.7649 this is exactly the published rational form
+     * (b0 + b1 u + b2 u^2) / (a0 + a1 u + a2 u^2): C(0) = 4.61584, C(1) = 1,
+     * C(inf) = 0.96254. Other ratios scale the deviation from unity, so
+     * C_r(1) = 1 always and r = 1 is a flat curve. Exposed for the host tests.
      */
     static double gainCurve(double residualPower, double expansionRatio);
 

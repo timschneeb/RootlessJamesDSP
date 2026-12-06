@@ -7,11 +7,12 @@
  *
  * Covered contract points:
  *   1. LOW + HIGH of the LR4 split sums to unity within +/-0.05 dB.
- *   2. The residual level curve hits its two anchors: C(1) = 1, C(0) = 4.6163.
+ *   2. The residual level curve follows the rational reference shape.
  *   3. The processor output is invariant to the block size.
  *   4. Silence and full scale noise never produce NaN, Inf or denormals.
  *   5. Out of phase bass (L = -R) produces at least 30 dB less residual.
- *   6. The residual high pass attenuates f3 by more than 36 dB and passes 2 f3.
+ *   6. The elliptic residual high pass attenuates f3 by 42 dB or more and
+ *      passes 2 f3 and 4 f3, at 44.1, 48 and 96 kHz.
  */
 
 #include <algorithm>
@@ -120,29 +121,65 @@ void testCrossoverFlatness()
 
 void testGainCurve()
 {
-    std::printf("residual level curve\n");
+    std::printf("residual level curve (rational reference shape)\n");
     const double referenceRatio = 2.0 * 1.34 / (2.0 + 1.34); // 0.7649
     const double unity = fgsbass::Processor::gainCurve(1.0, referenceRatio);
     const double saturation = fgsbass::Processor::gainCurve(0.0, referenceRatio);
 
     expect(std::fabs(unity - 1.0) <= 0.01, "C(1) = 1", unity, 0.01);
-    expect(std::fabs(saturation - 4.6163) <= 0.05, "C(0) = b0/a0 = 4.6163", saturation, 0.05);
+    expect(std::fabs(saturation - 4.61584) <= 0.01, "C(0) = b0/a0", saturation, 0.01);
+
+    // The rational reference saturates, it does not decay like a power law.
+    const double high = fgsbass::Processor::gainCurve(16.0, referenceRatio);
+    expect(std::fabs(high - 0.96494) <= 0.002, "C(16) follows the rational shape", high, 0.002);
+
+    const double asymptote = fgsbass::Processor::gainCurve(1.0e6, referenceRatio);
+    expect(std::fabs(asymptote - 0.96254) <= 0.002, "C saturates at b2/a2", asymptote, 0.002);
+
+    bool monotone = true;
+    double previous = 2.0 * saturation;
+    for (int i = 0; i <= 200000; ++i) {
+        const double value = fgsbass::Processor::gainCurve(static_cast<double>(i) * 1.0e-5,
+                                                           referenceRatio);
+        if (value > previous + 1.0e-12)
+            monotone = false;
+        previous = value;
+    }
+    expect(monotone, "C is monotone decreasing", 0.0, 0.0);
 
     const double flat = fgsbass::Processor::gainCurve(0.5, 1.0);
-    expect(std::fabs(flat - 1.0) <= 0.01, "r = 1 is a flat curve", flat, 0.01);
+    expect(std::fabs(flat - 1.0) <= 1.0e-9, "r = 1 is a flat curve", flat, 1.0e-9);
+
+    const double strongest = fgsbass::Processor::gainCurve(0.0, 0.5);
+    expect(std::fabs(strongest - 8.690) <= 0.02, "r = 0.5 scales the reference deviation",
+           strongest, 8.690);
+
+    const double below = fgsbass::Processor::gainCurve(0.5, referenceRatio - 1.0e-7);
+    const double above = fgsbass::Processor::gainCurve(0.5, referenceRatio + 1.0e-7);
+    expect(std::fabs(above - below) <= 1.0e-6, "C is continuous in r", above - below, 1.0e-6);
 }
 
 void testResidualHighPass()
 {
-    std::printf("residual high pass (8th order Butterworth, -40 dB at f3)\n");
-    const double sampleRate = 48000.0;
+    std::printf("residual high pass (4th order elliptic, -44 dB at f3)\n");
     const double edgeHz = 100.0;
+    const double sampleRates[] = {44100.0, 48000.0, 96000.0};
 
-    const double stopband = residualHighPassGainDb(edgeHz, sampleRate, edgeHz);
-    expect(stopband <= -36.0, "stopband at f3", stopband, -36.0);
+    for (double sampleRate : sampleRates) {
+        char label[80];
 
-    const double passband = residualHighPassGainDb(2.0 * edgeHz, sampleRate, edgeHz);
-    expect(passband >= -1.0, "passband at 2 f3", passband, -1.0);
+        const double stopband = residualHighPassGainDb(edgeHz, sampleRate, edgeHz);
+        std::snprintf(label, sizeof(label), "stopband at f3 @ %.0f Hz", sampleRate);
+        expect(stopband <= -42.5, label, stopband, -42.5);
+
+        const double passband = residualHighPassGainDb(2.0 * edgeHz, sampleRate, edgeHz);
+        std::snprintf(label, sizeof(label), "passband at 2 f3 @ %.0f Hz", sampleRate);
+        expect(passband >= -0.8, label, passband, -0.8);
+
+        const double flat = residualHighPassGainDb(4.0 * edgeHz, sampleRate, edgeHz);
+        std::snprintf(label, sizeof(label), "passband at 4 f3 @ %.0f Hz", sampleRate);
+        expect(flat >= -0.2, label, flat, -0.2);
+    }
 }
 
 struct RunResult {
