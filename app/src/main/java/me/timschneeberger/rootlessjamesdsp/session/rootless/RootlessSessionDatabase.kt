@@ -6,12 +6,15 @@ import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.rootless.MutedEffectSession
 import me.timschneeberger.rootlessjamesdsp.session.shared.BaseSessionDatabase
+import android.media.audiofx.DynamicsProcessing
+import android.os.Build
+import me.timschneeberger.rootlessjamesdsp.utils.DirectDspEffectHelper
 import me.timschneeberger.rootlessjamesdsp.utils.MutedAudioEffectFactory
 import timber.log.Timber
 
 class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
 
-    private val factory by lazy { MutedAudioEffectFactory() }
+    private val factory by lazy { MutedAudioEffectFactory(context) }
     private var sessionLossListener: OnSessionLossListener? = null
     private var appProblemListener: OnAppProblemListener? = null
 
@@ -76,6 +79,18 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         context.sendBroadcast(intent)
 
         Timber.d("Sent control session close request for $pkgName")
+    }
+
+    fun updateDirectEffects() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        sessionList.values.forEach { session ->
+            if (session is MutedEffectSession && DirectDspEffectHelper.isDirectDspPackage(session.packageName)) {
+                val fx = session.audioMuteEffect
+                if (fx is DynamicsProcessing) {
+                    DirectDspEffectHelper.applyPreferences(context, fx, session.packageName)
+                }
+            }
+        }
     }
 
     fun setOnSessionLossListener(newSessionLossListener: OnSessionLossListener) {

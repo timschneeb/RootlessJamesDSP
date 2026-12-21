@@ -1,5 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.utils
 
+import android.content.Context
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.AudioEffectHidden
 import android.media.audiofx.DynamicsProcessing
@@ -8,7 +9,7 @@ import dev.rikka.tools.refine.Refine
 import timber.log.Timber
 import java.util.*
 
-class MutedAudioEffectFactory {
+class MutedAudioEffectFactory(private val context: Context) {
     var sessionLossListener: ((sid: Int, packageName: String) -> Unit)? = null
 
     fun make(sid: Int, packageName: String): AudioEffect? {
@@ -31,15 +32,21 @@ class MutedAudioEffectFactory {
 
     fun make(type: MuteEffects, sid: Int, packageName: String): AudioEffect? {
         val name = type.name
-        Timber.d("make: Creating $name effect instance")
+        val useDirectDsp = DirectDspEffectHelper.isDirectDspPackage(packageName)
+        Timber.d("make: Creating $name effect instance for $packageName (directDsp=$useDirectDsp)")
 
         val muteEffect: AudioEffect?
         try {
             muteEffect = when (type) {
                 MuteEffects.DynamicsProcessing -> {
                     sdkAbove<AudioEffect?>(VERSION_CODES.P) {
-                        with(DynamicsProcessing(Int.MAX_VALUE, sid, null)) {
-                            setInputGainAllChannelsTo(-200f)
+                        val config = if (useDirectDsp) DirectDspEffectHelper.buildConfig() else null
+                        with(DynamicsProcessing(Int.MAX_VALUE, sid, config)) {
+                            if (useDirectDsp) {
+                                DirectDspEffectHelper.applyPreferences(context, this, packageName)
+                            } else {
+                                setInputGainAllChannelsTo(-200f)
+                            }
                             this
                         }
                     }.below {
@@ -54,8 +61,10 @@ class MutedAudioEffectFactory {
                         Int.MAX_VALUE,
                         sid)
                     ) {
-                        setParameter(VolumeParams.MUTE.ordinal, 1)
-                        setParameter(VolumeParams.LEVEL.ordinal, -96)
+                        if (!useDirectDsp) {
+                            setParameter(VolumeParams.MUTE.ordinal, 1)
+                            setParameter(VolumeParams.LEVEL.ordinal, -96)
+                        }
                         Refine.unsafeCast(this)
                     }
                 }
@@ -83,10 +92,15 @@ class MutedAudioEffectFactory {
         muteEffect.setEnableStatusListener { effect, enabled ->
             if (!enabled) {
                 try {
-                    if(SdkCheck.isPie && effect is DynamicsProcessing)
-                        effect.setInputGainAllChannelsTo(-200f)
+                    if(SdkCheck.isPie && effect is DynamicsProcessing) {
+                        if (useDirectDsp) {
+                            DirectDspEffectHelper.applyPreferences(context, effect, packageName)
+                        } else {
+                            effect.setInputGainAllChannelsTo(-200f)
+                        }
+                    }
                     effect.enabled = true
-                    Timber.d("$name effect re-enabled (session $sid)")
+                    Timber.d("$name effect re-enabled (session $sid, directDsp=$useDirectDsp)")
                 }
                 catch(ex: Exception)
                 {
@@ -104,10 +118,15 @@ class MutedAudioEffectFactory {
             }
             else {
                 try {
-                    if(SdkCheck.isPie && effect is DynamicsProcessing)
-                        effect.setInputGainAllChannelsTo(-200f)
+                    if(SdkCheck.isPie && effect is DynamicsProcessing) {
+                        if (useDirectDsp) {
+                            DirectDspEffectHelper.applyPreferences(context, effect, packageName)
+                        } else {
+                            effect.setInputGainAllChannelsTo(-200f)
+                        }
+                    }
                     effect.enabled = true
-                    Timber.d("$name effect regained control (session $sid)")
+                    Timber.d("$name effect regained control (session $sid, directDsp=$useDirectDsp)")
                 }
                 catch(ex: Exception)
                 {
