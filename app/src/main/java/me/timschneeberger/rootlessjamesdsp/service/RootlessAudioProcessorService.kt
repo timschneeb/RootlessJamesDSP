@@ -286,7 +286,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_SAMPLE_RATE_UPDATED -> engine.syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER))
-                ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
+                ACTION_PREFERENCES_UPDATED -> {
+                    engine.syncWithPreferences()
+                    sessionManager.sessionDatabase.updateDirectEffects()
+                }
                 ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
                 ACTION_SERVICE_HARD_REBOOT_CORE -> restartRecording()
                 ACTION_SERVICE_SOFT_REBOOT_CORE -> requestAudioRecordRecreation()
@@ -651,6 +654,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         excluded += Process.myUid()
 
         excluded.forEach { configBuilder.excludeUid(it) }
+
+        // Exclude direct-DSP packages (e.g. Spotify) from REMOTE_SUBMIX capture only,
+        // while keeping them inside sessionDatabase so DynamicsProcessing applies EQ directly.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            me.timschneeberger.rootlessjamesdsp.utils.DirectDspEffectHelper.DIRECT_DSP_PACKAGES.forEach { pkg ->
+                try {
+                    val uid = packageManager.getApplicationInfo(pkg, 0).uid
+                    if (uid > 0 && !excluded.contains(uid)) {
+                        configBuilder.excludeUid(uid)
+                        Timber.d("buildAudioRecord: Excluded direct-DSP package $pkg (uid=$uid) from REMOTE_SUBMIX")
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         sessionManager.sessionDatabase.setExcludedUids(excluded.toTypedArray())
         sessionManager.pollOnce(false)
 
